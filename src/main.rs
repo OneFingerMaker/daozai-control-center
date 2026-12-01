@@ -1655,6 +1655,11 @@ mod open_path_tests {
 }
 
 fn main() -> std::process::ExitCode {
+    // 在配置、诊断、插件和单实例初始化前处理短时管理员任务。
+    #[cfg(windows)]
+    if let Some(code) = daozai::system_controls::memory_optimization_command(std::env::args_os()) {
+        std::process::exit(code as i32);
+    }
     #[cfg(all(windows, feature = "sdk-js"))]
     if std::env::args_os().nth(1).is_some_and(|arg| arg == "--codex-task-hook") {
         daozai::sdk_spike::codex_tasks::run_hook();

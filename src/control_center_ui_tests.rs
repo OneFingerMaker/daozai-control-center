@@ -182,6 +182,8 @@ fn control_center_memory_trims_only_explicitly_selected_process_identities() {
     h.hover(H::local(150.0, 60.0), 1.0);
     click_control(&mut h, "control-center-memory");
     h.frame(vec![]);
+    click_control(&mut h, "control-memory-processes");
+    h.frame(vec![]);
     h.cmds.clear();
     click_control(&mut h, "control-memory-trim-all");
     assert!(h.cmds.contains(&Cmd::Control(Action::Trim(
@@ -221,6 +223,172 @@ fn control_center_memory_trims_only_explicitly_selected_process_identities() {
 }
 
 #[test]
+fn control_center_memory_optimization_respects_scope_busy_and_permission_retry() {
+    use crate::system_controls::{
+        Data, Event, MemoryRegion, OptimizeOptions, OptimizeResult, OptimizeStatus, OptimizeStep,
+    };
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    devices(&mut h);
+    h.app.show_control_center();
+    h.hover(H::local(150.0, 60.0), 1.0);
+    click_control(&mut h, "control-center-memory");
+    h.frame(vec![]);
+    h.cmds.clear();
+    assert!(!h.app.controls.memory_processes);
+    assert!(!h
+        .cmds
+        .iter()
+        .any(|cmd| matches!(cmd, Cmd::Control(Action::Optimize(_)))));
+    for i in 0..3usize {
+        click_control(&mut h, ("control-memory-region", i));
+    }
+    click_control(&mut h, "control-memory-optimize");
+    assert!(!h
+        .cmds
+        .iter()
+        .any(|cmd| matches!(cmd, Cmd::Control(Action::Optimize(_)))));
+    click_control(&mut h, ("control-memory-region", 1usize));
+    let options = OptimizeOptions {
+        working_sets: false,
+        file_cache: true,
+        low_priority_standby: false,
+    };
+    click_control(&mut h, "control-memory-optimize");
+    assert!(h.cmds.contains(&Cmd::Control(Action::Optimize(options))));
+    assert!(h.app.controls.begin(&Action::Optimize(options)));
+    h.cmds.clear();
+    click_control(&mut h, "control-memory-optimize");
+    click_control(&mut h, "control-memory-refresh");
+    click_control(&mut h, ("control-memory-region", 0usize));
+    assert_eq!(h.app.controls.optimize_options, options);
+    assert!(!h.cmds.iter().any(|cmd| matches!(cmd, Cmd::Control(_))));
+
+    h.app.controls.apply(Event {
+        lane: 2,
+        result: Err("已取消管理员授权".into()),
+    });
+    h.frame(vec![]);
+    click_control(&mut h, "control-memory-optimize");
+    assert!(h.cmds.contains(&Cmd::Control(Action::Optimize(options))));
+    assert!(h.app.controls.begin(&Action::Optimize(options)));
+    assert!(h.app.controls.errors[2].is_none());
+    let before = h.app.controls.memory.clone();
+    let result = OptimizeResult {
+        before_available: before.available,
+        after_available: Some(before.available.saturating_sub(1024)),
+        steps: vec![OptimizeStep {
+            region: MemoryRegion::FileCache,
+            status: OptimizeStatus::AccessDenied,
+        }],
+        note: "刷新失败".into(),
+    };
+    h.app.controls.apply(Event {
+        lane: 2,
+        result: Ok(Data::Optimize(None, result.clone())),
+    });
+    h.frame(vec![]);
+    assert!(!h.app.controls.busy[2]);
+    assert_eq!(h.app.controls.memory, before, "刷新失败不抹去上次快照");
+    assert_eq!(h.app.controls.optimization.as_ref(), Some(&result));
+    assert_eq!(result.succeeded(), 0, "优化失败不报告成功或虚构释放量");
+    let response = h.ctx.read_response(eframe::egui::Id::new((
+        "card",
+        true,
+        "control-memory-optimize-result",
+    )));
+    assert!(response.is_some(), "失败分项仍显示本次结果");
+}
+
+#[test]
+fn control_center_memory_modes_fit_each_dock_in_both_languages() {
+    use crate::{
+        locale::{self, Language},
+        model::Dock,
+    };
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    for language in [Language::Chinese, Language::English] {
+        for dock in Dock::ALL {
+            let mut h = H::new();
+            devices(&mut h);
+            h.app.settings.language = language;
+            locale::set(language);
+            h.app.settings.dock = dock;
+            h.app.show_control_center();
+            h.app.controls.show(View::Memory);
+            for processes in [false, true] {
+                h.app.controls.memory_processes = processes;
+                for _ in 0..90 {
+                    super::frame_control_draw(&mut h, None, vec![]);
+                }
+                let title_label = crate::tr!("内存优化", "Memory");
+                let title = h
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        eframe::egui::Shape::Text(text) if text.galley.text() == title_label => {
+                            Some(text.visual_bounding_rect())
+                        }
+                        _ => None,
+                    })
+                    .expect("memory title");
+                for shape in &h.shapes {
+                    if let eframe::egui::Shape::Text(text) = &shape.shape {
+                        let bounds = text.visual_bounding_rect();
+                        if text.galley.text() != title_label && shape.clip_rect.intersects(bounds) {
+                            assert!(
+                                !title.intersects(bounds),
+                                "{language:?}/{dock:?}: title overlaps {}",
+                                text.galley.text()
+                            );
+                        }
+                    }
+                }
+                let primary = if processes {
+                    "control-memory-trim-all"
+                } else {
+                    "control-memory-optimize"
+                };
+                for id in [
+                    primary,
+                    "control-memory-system",
+                    "control-memory-processes",
+                    "control-memory-refresh",
+                ] {
+                    let response = h
+                        .ctx
+                        .read_response(eframe::egui::Id::new(("card", true, id)))
+                        .unwrap();
+                    assert!(
+                        response.interact_rect.width() > 40.0
+                            && response.interact_rect.height() > 18.0,
+                        "{language:?}/{dock:?}/{id}: {:?}",
+                        response.interact_rect
+                    );
+                }
+                if !processes {
+                    for i in 0..3usize {
+                        let response = h
+                            .ctx
+                            .read_response(eframe::egui::Id::new((
+                                "card",
+                                true,
+                                ("control-memory-region", i),
+                            )))
+                            .unwrap();
+                        assert!(
+                            response.interact_rect.height() > 25.0,
+                            "{dock:?}/region {i}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    locale::set(Language::Chinese);
+}
+
+#[test]
 fn control_center_new_controls_fit_all_docks_and_render_device_previews() {
     use crate::model::Dock;
     use eframe::egui::Id;
@@ -248,7 +416,11 @@ fn control_center_new_controls_fit_all_docks_and_render_device_previews() {
                     "control-wifi-settings",
                     "control-wifi-scan",
                 ],
-                View::Memory => &["control-memory-trim", "control-memory-refresh"],
+                View::Memory => &[
+                    "control-memory-optimize",
+                    "control-memory-processes",
+                    "control-memory-refresh",
+                ],
                 View::Metrics => &[],
             };
             for &id in ids {
@@ -280,9 +452,14 @@ fn control_center_new_controls_fit_all_docks_and_render_device_previews() {
             ("displays", View::Displays),
             ("wifi", View::Wifi),
             ("memory", View::Memory),
+            ("memory-en", View::Memory),
         ] {
             let mut h = H::new();
             devices(&mut h);
+            if name == "memory-en" {
+                h.app.settings.language = crate::locale::Language::English;
+                crate::locale::set(crate::locale::Language::English);
+            }
             h.app.show_control_center();
             h.app.controls.show(view);
             h.app.volume_ui = Some((64, false));
@@ -300,6 +477,7 @@ fn control_center_new_controls_fit_all_docks_and_render_device_previews() {
                 "2026-12-01",
             );
         }
+        crate::locale::set(crate::locale::Language::Chinese);
     }
 }
 
