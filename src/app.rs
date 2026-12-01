@@ -229,6 +229,7 @@ pub enum Cmd {
     ToggleMute,
     /// 打开 Windows 自带的截图或区域录屏界面。
     SystemCapture(crate::system_capture::Kind),
+    Control(crate::system_controls::Action),
     /// 音量命令携带点击时的播放器身份，避免切换歌曲来源后误调其他应用。
     MusicVolume(Transport,String),
     /// v0.5.5：账号清单变了，让外壳重新同步收信线程。
@@ -890,6 +891,7 @@ pub struct App {
     // 切页
     pub(crate) page: usize,
     pub(crate) control_center_open: bool,
+    pub(crate) controls: crate::system_controls::State,
     page_from: usize,
     #[cfg(feature="sdk-js")]
     status_pages: Vec<(String, String)>,
@@ -1159,6 +1161,7 @@ impl App {
             grip_hover_since: None,
             page: initial_page,
             control_center_open: false,
+            controls: Default::default(),
             page_from: initial_page,
             #[cfg(feature="sdk-js")]
             status_pages,
@@ -1874,6 +1877,8 @@ impl App {
         self.subpage = None;
         self.music_volume_open = false;
         self.control_center_open = true;
+        self.controls.view = crate::system_controls::View::Home;
+        self.controls.read = [false; 3];
         self.hover_lock = false;
         self.h.target = self.expanded_height();
     }
@@ -1882,6 +1887,11 @@ impl App {
         self.show_control_center();
         self.say(message);
     }
+    pub fn control_requests(&self)->Vec<crate::system_controls::Action> {
+        if self.control_center_open && self.open {self.controls.requests()}else{Vec::new()}
+    }
+    pub fn control_begin(&mut self,action:&crate::system_controls::Action)->bool {self.controls.begin(action)}
+    pub fn control_event(&mut self,event:crate::system_controls::Event) {self.controls.apply(event);}
     pub(crate) fn window_layout(&self)->std::sync::MutexGuard<'_,crate::settings_window::State>{
         self.settings_window.lock().unwrap_or_else(|e|e.into_inner())
     }
@@ -2128,6 +2138,7 @@ impl App {
     }
 
     pub fn is_editing(&self) -> bool {
+        if self.control_center_open && self.controls.editing { return true; }
         #[cfg(feature="sdk-js")]
         if self.plugin_form_focused { return true; }
         self.adding || self.editing.is_some() || self.todo_choosing || self.task_dialog.is_some() || self.calendar.draft.is_some() || self.settings_editing
@@ -2141,7 +2152,7 @@ impl App {
 
     /// 带过渡地切到某页。`dir` > 0 表示内容从右侧进入。
     pub(crate) fn go(&mut self, page: usize, dir: f32) {
-        if self.module_on(page) { self.control_center_open = false; }
+        if self.module_on(page) { self.control_center_open = false; self.controls.clear_input(); }
         if page == self.page || !self.module_on(page) { return; }
         #[cfg(feature="sdk-js")]
         self.plugins.clear_island_prompts();
@@ -2194,6 +2205,7 @@ impl App {
     }
 
     pub(crate) fn cancel_edit(&mut self) {
+        self.controls.clear_input();
         #[cfg(feature="sdk-js")]
         {self.plugin_form_focused=false;}
         self.settings_editing=false;
@@ -2725,7 +2737,7 @@ impl App {
                 self.navigate_page(right);
             } else if scroll!=0.0 {
                 let cursor=env.cursor.unwrap()-(self.content_origin(win)+offset).to_vec2();
-                let control_volume=self.control_center_open && Rect::from_min_max(Pos2::new(87.0,65.0),Pos2::new(326.0,93.0)).contains(cursor);
+                let control_volume=self.control_center_open && crate::control_center::owns_scroll(self.controls.view,cursor);
                 let mail_reading=!self.control_center_open && inside && self.page==5 && self.mail.open_uid.is_some();
                 let mail_list=!self.control_center_open && self.page==5 && !self.mail.accounts.is_empty() && self.mail.open_uid.is_none() && self.mail_list_bounds().contains(cursor);
                 let music_volume=!self.control_center_open && self.page==0 && (Rect::from_min_max(Pos2::new(354.0,106.0),Pos2::new(380.0,130.0)).contains(cursor)
@@ -2786,7 +2798,7 @@ impl App {
             }
         } else {self.wheel_delta=0.0;}
         let volume_dragging=self.music_volume_open && ctx.is_being_dragged(egui::Id::new(("card-drag",true,"m-volume-track")))
-            || self.control_center_open && ctx.is_being_dragged(egui::Id::new(("card-drag",true,"control-center-volume")));
+            || self.control_center_open && ["control-center-volume","control-center-brightness"].iter().any(|id|ctx.is_being_dragged(egui::Id::new(("card-drag",true,*id))));
         if opening_area_hovered && !page_hover && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.hover_lock = true;
         }
@@ -4454,7 +4466,7 @@ impl App {
         if all_pages.is_empty() { return; }
         if all_pages.len() == 1 {
             if self.draw_control_center_shortcut(c, PW / 2.0, self.page_height.pos - 13.0) {
-                if self.control_center_open { self.control_center_open = false; }
+                if self.control_center_open { self.control_center_open = false; self.controls.clear_input(); }
                 else { self.show_control_center(); }
             }
             return;
@@ -4584,7 +4596,7 @@ impl App {
             self.go(i, dir);
         }
         if center_clicked {
-            if self.control_center_open { self.control_center_open = false; }
+            if self.control_center_open { self.control_center_open = false; self.controls.clear_input(); }
             else { self.show_control_center(); }
         }
     }

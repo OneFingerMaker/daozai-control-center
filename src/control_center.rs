@@ -1,21 +1,91 @@
 //! 控制中心复用现有面板与导航，不改变原页面编号、排序或插件身份。
-use crate::{app::{App, Cmd, Env, PW}, paint::{self, Card, H}, system_capture::Kind, theme::{self, W}};
+use crate::system_controls::{self as sys, Action, View};
+use crate::{
+    app::{App, Cmd, Env, PW},
+    paint::{self, Card, H},
+    system_capture::Kind,
+    theme::{self, W},
+};
 use eframe::egui::{self, Color32};
 
-pub(crate) const HEIGHT: f32 = 230.0;
+pub(crate) const HEIGHT: f32 = 350.0;
 const TRACK_X: f32 = 87.0;
 const TRACK_W: f32 = 239.0;
 
+pub(crate) fn owns_scroll(view: View, p: egui::Pos2) -> bool {
+    view != View::Home
+        || egui::Rect::from_min_max(egui::pos2(87.0, 65.0), egui::pos2(326.0, 93.0)).contains(p)
+        || egui::Rect::from_min_max(egui::pos2(43.0, 170.0), egui::pos2(376.0, 231.0)).contains(p)
+}
+fn button(
+    c: &Card,
+    x: f32,
+    y: f32,
+    w: f32,
+    label: &str,
+    id: impl std::hash::Hash,
+    enabled: bool,
+) -> bool {
+    let r = c
+        .hit(x, y, w, 25.0, id)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hover = if enabled && r.hovered() { 15 } else { 0 };
+    c.fill(x, y, w, 25.0, 7.0, Color32::from_white_alpha(18 + hover));
+    c.text(
+        x + w / 2.0,
+        y + 17.0,
+        label,
+        11.0,
+        W::Semibold,
+        if enabled { theme::WHITE } else { theme::DIM },
+        H::Center,
+    );
+    enabled && c.live && r.clicked()
+}
+fn line(c: &Card, y: f32, message: &str, color: Color32) {
+    c.text(
+        43.0,
+        y,
+        &c.fit(message, 10.5, W::Regular, 333.0),
+        10.5,
+        W::Regular,
+        color,
+        H::Left,
+    );
+    c.hit(43.0, y - 12.0, 333.0, 16.0, ("control-note", y.to_bits()))
+        .on_hover_text(message);
+}
+fn status(c: &Card, state: &sys::State, lane: usize) {
+    if state.busy[lane] {
+        line(c, 324.0, crate::tr!("正在处理…", "Working…"), theme::CYAN);
+    } else if let Some(error) = &state.errors[lane] {
+        line(c, 324.0, error, theme::RED);
+    }
+}
+
 impl App {
     pub(crate) fn draw_control_center_shortcut(&self, c: &Card, x: f32, y: f32) -> bool {
-        let Some(button) = c.edge_control(x - 11.0, y - 10.0, 22.0, 20.0) else { return false; };
-        let response = button.hit(x - 11.0, y - 10.0, 22.0, 20.0, "control-center-shortcut")
+        let Some(button) = c.edge_control(x - 11.0, y - 10.0, 22.0, 20.0) else {
+            return false;
+        };
+        let response = button
+            .hit(x - 11.0, y - 10.0, 22.0, 20.0, "control-center-shortcut")
             .on_hover_text(crate::tr!("控制中心", "Control Center"))
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         let (hover, _) = button.hover_t(&response);
-        let ink = if self.control_center_open { theme::CYAN } else { paint::mix(theme::GRAY, theme::WHITE, hover) };
-        button.fill(x - 10.0, y - 9.0, 20.0, 18.0, 5.0,
-            Color32::from_white_alpha((hover * 24.0) as u8));
+        let ink = if self.control_center_open {
+            theme::CYAN
+        } else {
+            paint::mix(theme::GRAY, theme::WHITE, hover)
+        };
+        button.fill(
+            x - 10.0,
+            y - 9.0,
+            20.0,
+            18.0,
+            5.0,
+            Color32::from_white_alpha((hover * 24.0) as u8),
+        );
         for (dy, knob) in [(-3.0, -2.0), (3.0, 3.0)] {
             button.seg((x - 6.0, y + dy), (x + 6.0, y + dy), 1.2, ink);
             button.circle(x + knob, y + dy, 2.1, ink);
@@ -24,18 +94,60 @@ impl App {
     }
 
     pub(crate) fn draw_control_center(&mut self, c: &Card, env: &Env, cmds: &mut Vec<Cmd>) {
-        c.text(38.0, 25.0, crate::tr!("控制中心", "Control Center"), 18.0, W::Bold, theme::WHITE, H::Left);
-        let back = c.hit(9.0, 6.0, 26.0, 25.0, "control-center-back")
+        let view = self.controls.view;
+        let title = match view {
+            View::Home => crate::tr!("控制中心", "Control Center"),
+            View::Displays => crate::tr!("屏幕亮度", "Display brightness"),
+            View::Wifi => "Wi-Fi",
+            View::Memory => crate::tr!("内存清理", "Memory cleanup"),
+        };
+        c.text(38.0, 25.0, title, 18.0, W::Bold, theme::WHITE, H::Left);
+        let back = c
+            .hit(9.0, 6.0, 26.0, 25.0, "control-center-back")
             .on_hover_text(crate::tr!("返回原页面", "Back to previous page"));
         paint::chevron(c, 21.0, 18.0, -1.0, 0.0, 0.0);
-        if back.clicked() { self.control_center_open = false; }
+        if back.clicked() {
+            self.controls.show(View::Home);
+            if view == View::Home {
+                self.control_center_open = false;
+            }
+            return;
+        }
+        if view != View::Home {
+            match view {
+                View::Displays => self.control_displays(c, cmds),
+                View::Wifi => self.control_wifi(c, cmds),
+                View::Memory => self.control_memory(c, cmds),
+                _ => {}
+            }
+            return;
+        }
 
-        c.text(43.0, 57.0, crate::tr!("系统音量", "System volume"), 12.0, W::Regular, theme::GRAY, H::Left);
+        c.text(
+            43.0,
+            57.0,
+            crate::tr!("系统音量", "System volume"),
+            12.0,
+            W::Regular,
+            theme::GRAY,
+            H::Left,
+        );
         if let Some((volume, muted)) = self.volume_ui.filter(|_| env.volume.is_some()) {
             let volume = volume.min(100);
-            let mute = c.hit(42.0, 64.0, 33.0, 30.0, "control-center-mute")
-                .on_hover_text(if muted { crate::tr!("取消静音", "Unmute") } else { crate::tr!("静音", "Mute") });
-            paint::speaker(c, 58.0, 79.0, muted, if muted { theme::GRAY } else { theme::CYAN });
+            let mute = c
+                .hit(42.0, 64.0, 33.0, 30.0, "control-center-mute")
+                .on_hover_text(if muted {
+                    crate::tr!("取消静音", "Unmute")
+                } else {
+                    crate::tr!("静音", "Mute")
+                });
+            paint::speaker(
+                c,
+                58.0,
+                79.0,
+                muted,
+                if muted { theme::GRAY } else { theme::CYAN },
+            );
             if mute.clicked() {
                 self.volume_ui = Some((volume, !muted));
                 self.volume_quiet_until = self.t + 0.9;
@@ -43,55 +155,826 @@ impl App {
             }
             let track = c.hit_drag(TRACK_X, 65.0, TRACK_W, 28.0, "control-center-volume");
             let requested = if track.clicked() || track.dragged() {
-                track.interact_pointer_pos().map(|p| (((c.to_local(p).x - TRACK_X) / TRACK_W) * 100.0).clamp(0.0, 100.0).round() as u32)
+                track.interact_pointer_pos().map(|p| {
+                    (((c.to_local(p).x - TRACK_X) / TRACK_W) * 100.0)
+                        .clamp(0.0, 100.0)
+                        .round() as u32
+                })
             } else if track.hovered() && c.live {
                 let delta = c.ui.ctx().input(|i| i.raw_scroll_delta.y);
-                (delta.abs() > 0.5).then(|| (volume as f32 + delta / 120.0 * 4.0).clamp(0.0, 100.0).round() as u32)
-            } else { None };
+                (delta.abs() > 0.5).then(|| {
+                    (volume as f32 + delta / 120.0 * 4.0)
+                        .clamp(0.0, 100.0)
+                        .round() as u32
+                })
+            } else {
+                None
+            };
             if let Some(value) = requested.filter(|&value| value != volume || muted) {
                 self.volume_ui = Some((value, false));
                 self.volume_quiet_until = self.t + 0.9;
                 cmds.push(Cmd::SetVolume(value));
             }
             let (volume, muted) = self.volume_ui.unwrap();
-            c.fill(TRACK_X, 76.0, TRACK_W, 6.0, 3.0, Color32::from_white_alpha(35));
+            c.fill(
+                TRACK_X,
+                76.0,
+                TRACK_W,
+                6.0,
+                3.0,
+                Color32::from_white_alpha(35),
+            );
             if !muted && volume > 0 {
-                c.fill(TRACK_X, 76.0, TRACK_W * volume as f32 / 100.0, 6.0, 3.0, theme::CYAN);
+                c.fill(
+                    TRACK_X,
+                    76.0,
+                    TRACK_W * volume as f32 / 100.0,
+                    6.0,
+                    3.0,
+                    theme::CYAN,
+                );
             }
-            c.text(376.0, 84.0, &format!("{volume}%"), 13.0, W::Bold, theme::WHITE, H::Right);
+            c.text(
+                376.0,
+                84.0,
+                &format!("{volume}%"),
+                13.0,
+                W::Bold,
+                theme::WHITE,
+                H::Right,
+            );
         } else {
-            c.text(43.0, 83.0, crate::tr!("未检测到可用音频设备", "No audio output device detected"), 12.0, W::Regular, theme::GRAY, H::Left);
+            c.text(
+                43.0,
+                83.0,
+                crate::tr!("未检测到可用音频设备", "No audio output device detected"),
+                12.0,
+                W::Regular,
+                theme::GRAY,
+                H::Left,
+            );
         }
 
         for (x, kind, title, shortcut, id) in [
-            (43.0, Kind::Screenshot, crate::tr!("截图", "Screenshot"), "Win + Shift + S", "control-center-screenshot"),
-            (214.0, Kind::Recording, crate::tr!("录屏", "Screen recording"), "Win + Shift + R", "control-center-recording"),
+            (
+                43.0,
+                Kind::Screenshot,
+                crate::tr!("截图", "Screenshot"),
+                "Win + Shift + S",
+                "control-center-screenshot",
+            ),
+            (
+                214.0,
+                Kind::Recording,
+                crate::tr!("录屏", "Screen recording"),
+                "Win + Shift + R",
+                "control-center-recording",
+            ),
         ] {
-            let response = c.hit(x, 105.0, 162.0, 53.0, id)
-                .on_hover_text(crate::tr!("打开 Windows 自带工具", "Open the built-in Windows tool"))
+            let response = c
+                .hit(x, 105.0, 162.0, 53.0, id)
+                .on_hover_text(crate::tr!(
+                    "打开 Windows 自带工具",
+                    "Open the built-in Windows tool"
+                ))
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             let (hover, press) = c.hover_t(&response);
-            c.fill(x, 105.0, 162.0, 53.0, 11.0, Color32::from_white_alpha((18.0 + hover * 18.0 - press * 7.0) as u8));
+            c.fill(
+                x,
+                105.0,
+                162.0,
+                53.0,
+                11.0,
+                Color32::from_white_alpha((18.0 + hover * 18.0 - press * 7.0) as u8),
+            );
             c.text(x + 14.0, 127.0, title, 14.0, W::Bold, theme::WHITE, H::Left);
-            c.text(x + 14.0, 146.0, shortcut, 10.5, W::Regular, theme::GRAY, H::Left);
-            if response.clicked() && c.live { cmds.push(Cmd::SystemCapture(kind)); }
+            c.text(
+                x + 14.0,
+                146.0,
+                shortcut,
+                10.5,
+                W::Regular,
+                theme::GRAY,
+                H::Left,
+            );
+            if response.clicked() && c.live {
+                cmds.push(Cmd::SystemCapture(kind));
+            }
         }
-        #[cfg(all(windows, feature="sdk-material"))]
+        if button(
+            c,
+            43.0,
+            169.0,
+            333.0,
+            crate::tr!("屏幕亮度 · 选择显示器", "Brightness · choose a display"),
+            "control-center-displays",
+            true,
+        ) {
+            self.controls.show(View::Displays);
+        }
+        self.control_brightness(c, 197.0, cmds);
+        for (x, view, title, id) in [
+            (43.0, View::Wifi, "Wi-Fi", "control-center-wifi"),
+            (
+                214.0,
+                View::Memory,
+                crate::tr!("内存清理", "Memory cleanup"),
+                "control-center-memory",
+            ),
+        ] {
+            if button(c, x, 239.0, 162.0, title, id, true) {
+                self.controls.show(view);
+            }
+        }
+        let memory = &self.controls.memory;
+        let info = if memory.total > 0 {
+            format!(
+                "{} / {}",
+                sys::mib(memory.available),
+                sys::mib(memory.total)
+            )
+        } else {
+            crate::tr!("查看当前用户的进程", "View your processes").into()
+        };
+        c.text(
+            376.0,
+            281.0,
+            &c.fit(&info, 10.0, W::Regular, 162.0),
+            10.0,
+            W::Regular,
+            theme::GRAY,
+            H::Right,
+        );
+        c.text(
+            43.0,
+            281.0,
+            crate::tr!("扫描、连接与无线开关", "Scan, connect and radio"),
+            10.0,
+            W::Regular,
+            theme::GRAY,
+            H::Left,
+        );
+        #[cfg(all(windows, feature = "sdk-material"))]
         let forced = self.material_capture_forced;
-        #[cfg(not(all(windows, feature="sdk-material")))]
+        #[cfg(not(all(windows, feature = "sdk-material")))]
         let forced = false;
-        let privacy = c.hit(43.0, 169.0, 333.0, 25.0, "control-center-exclude-capture")
+        let privacy = c.hit(43.0, 290.0, 333.0, 25.0, "control-center-exclude-capture")
             .on_hover_text(if forced { crate::tr!("当前材质需要隐藏岛仔，停用后恢复原设置", "The current material requires capture exclusion. Your preference returns when it is disabled.") } else { "" });
-        c.text(43.0, 186.0, crate::tr!("截图和录屏中隐藏岛仔", "Hide Daozai in captures"), 11.0, W::Regular, theme::GRAY, H::Left);
-        let on = forced || self.capture_exclusion_request.unwrap_or(self.settings.exclude_from_capture);
-        c.fill(348.0, 174.0, 28.0, 15.0, 7.5, if on { theme::CYAN } else { Color32::from_gray(65) });
-        c.circle(if on { 368.5 } else { 355.5 }, 181.5, 5.0, theme::WHITE);
+        c.text(
+            43.0,
+            307.0,
+            crate::tr!("截图和录屏中隐藏岛仔", "Hide Daozai in captures"),
+            11.0,
+            W::Regular,
+            theme::GRAY,
+            H::Left,
+        );
+        let on = forced
+            || self
+                .capture_exclusion_request
+                .unwrap_or(self.settings.exclude_from_capture);
+        c.fill(
+            348.0,
+            295.0,
+            28.0,
+            15.0,
+            7.5,
+            if on {
+                theme::CYAN
+            } else {
+                Color32::from_gray(65)
+            },
+        );
+        c.circle(if on { 368.5 } else { 355.5 }, 302.5, 5.0, theme::WHITE);
         if privacy.clicked() && !forced {
             self.capture_exclusion_request = Some(!on);
             self.capture_exclusion_error = None;
         }
-        c.text(PW / 2.0, 210.0,
-            crate::tr!("录屏需 Windows 11 和新版截图工具", "Recording requires Windows 11 and an updated Snipping Tool"),
-            10.0, W::Regular, theme::GRAY, H::Center);
+        c.text(
+            PW / 2.0,
+            326.0,
+            crate::tr!(
+                "录屏需 Windows 11 和新版截图工具",
+                "Recording requires Windows 11 and an updated Snipping Tool"
+            ),
+            10.0,
+            W::Regular,
+            theme::GRAY,
+            H::Center,
+        );
+    }
+
+    fn control_brightness(&mut self, c: &Card, y: f32, cmds: &mut Vec<Cmd>) {
+        let s = &mut self.controls;
+        let Some(display) = s.displays.get(s.display) else {
+            let message = if s.busy[0] {
+                crate::tr!("正在读取屏幕亮度…", "Reading display brightness…")
+            } else {
+                s.errors[0].as_deref().unwrap_or(crate::tr!(
+                    "未检测到可调节的屏幕",
+                    "No adjustable display detected"
+                ))
+            };
+            line(c, y + 16.0, message, theme::GRAY);
+            return;
+        };
+        let Some(level) = display.level else {
+            line(c, y + 16.0, &display.note, theme::GRAY);
+            return;
+        };
+        let mut value = s.draft.unwrap_or(level);
+        let track = c.hit_drag(43.0, y, 263.0, 25.0, "control-center-brightness");
+        if !s.busy[0] && c.live {
+            if track.clicked() || track.dragged() {
+                if let Some(p) = track.interact_pointer_pos() {
+                    value = ((c.to_local(p).x - 43.0) / 263.0 * 100.0)
+                        .clamp(0.0, 100.0)
+                        .round() as u32;
+                    s.draft = Some(value);
+                }
+            }
+            if track.drag_stopped() || track.clicked() {
+                if let Some(level) = s.draft.take().filter(|v| *v != level) {
+                    cmds.push(Cmd::Control(Action::Brightness {
+                        id: display.id.clone(),
+                        level,
+                    }));
+                }
+            }
+        }
+        c.fill(
+            43.0,
+            y + 10.0,
+            263.0,
+            6.0,
+            3.0,
+            Color32::from_white_alpha(35),
+        );
+        c.fill(
+            43.0,
+            y + 10.0,
+            263.0 * value as f32 / 100.0,
+            6.0,
+            3.0,
+            if s.busy[0] { theme::GRAY } else { theme::CYAN },
+        );
+        c.text(
+            376.0,
+            y + 17.0,
+            &format!("{value}%"),
+            13.0,
+            W::Bold,
+            theme::WHITE,
+            H::Right,
+        );
+        if let Some(error) = &s.errors[0] {
+            track.on_hover_text(error);
+        } else {
+            track.on_hover_text(&display.name);
+        }
+    }
+
+    fn control_displays(&mut self, c: &Card, cmds: &mut Vec<Cmd>) {
+        if button(
+            c,
+            296.0,
+            39.0,
+            80.0,
+            crate::tr!("刷新", "Refresh"),
+            "control-displays-refresh",
+            !self.controls.busy[0],
+        ) {
+            cmds.push(Cmd::Control(Action::Displays));
+        }
+        let max = self.controls.displays.len().saturating_sub(4);
+        self.control_pages(c, 185.0, max);
+        for (i, d) in self
+            .controls
+            .displays
+            .iter()
+            .enumerate()
+            .skip(self.controls.first)
+            .take(4)
+        {
+            let y = 70.0 + (i - self.controls.first) as f32 * 27.0;
+            let name = format!(
+                "{} {}",
+                if i == self.controls.display {
+                    "●"
+                } else {
+                    "○"
+                },
+                d.name
+            );
+            if button(
+                c,
+                43.0,
+                y,
+                333.0,
+                &c.fit(&name, 11.0, W::Semibold, 310.0),
+                ("control-display", i),
+                !self.controls.busy[0],
+            ) {
+                self.controls.display = i;
+                self.controls.draft = None;
+            }
+        }
+        self.control_brightness(c, 219.0, cmds);
+        line(
+            c,
+            270.0,
+            crate::tr!(
+                "外接屏需支持并开启 DDC/CI",
+                "External displays require DDC/CI enabled"
+            ),
+            theme::GRAY,
+        );
+        line(
+            c,
+            289.0,
+            crate::tr!(
+                "拖动后松开应用；刷新可同步系统更改",
+                "Release to apply; refresh to sync system changes"
+            ),
+            theme::GRAY,
+        );
+        status(c, &self.controls, 0);
+    }
+
+    fn control_pages(&mut self, c: &Card, y: f32, max: usize) {
+        self.controls.first = self.controls.first.min(max);
+        if button(
+            c,
+            262.0,
+            y,
+            52.0,
+            "‹",
+            "control-list-prev",
+            self.controls.first > 0,
+        ) {
+            self.controls.first = self.controls.first.saturating_sub(4);
+        }
+        if button(
+            c,
+            324.0,
+            y,
+            52.0,
+            "›",
+            "control-list-next",
+            self.controls.first < max,
+        ) {
+            self.controls.first = (self.controls.first + 4).min(max);
+        }
+    }
+
+    fn control_wifi(&mut self, c: &Card, cmds: &mut Vec<Cmd>) {
+        let busy = self.controls.busy[1];
+        let count = self.controls.wifi.adapters.len();
+        if count > 1
+            && button(
+                c,
+                43.0,
+                40.0,
+                333.0,
+                &c.fit(
+                    &format!(
+                        "{}  ›",
+                        self.controls.wifi.adapters[self.controls.adapter].name
+                    ),
+                    11.0,
+                    W::Semibold,
+                    300.0,
+                ),
+                "control-wifi-adapter",
+                !busy,
+            )
+        {
+            self.controls.adapter = (self.controls.adapter + 1) % count;
+            self.controls.first = 0;
+            self.controls.clear_input();
+        } else if count <= 1 {
+            line(
+                c,
+                58.0,
+                self.controls
+                    .wifi
+                    .adapters
+                    .first()
+                    .map(|a| a.name.as_str())
+                    .unwrap_or(crate::tr!(
+                        "未检测到无线网卡",
+                        "No wireless adapter detected"
+                    )),
+                theme::GRAY,
+            );
+        }
+        let adapter = self
+            .controls
+            .wifi
+            .adapters
+            .get(self.controls.adapter)
+            .cloned();
+        if let Some(a) = &adapter {
+            if button(
+                c,
+                43.0,
+                73.0,
+                72.0,
+                if a.enabled { "Wi-Fi ON" } else { "Wi-Fi OFF" },
+                "control-wifi-radio",
+                !busy && (!a.hardware_off || a.enabled),
+            ) {
+                cmds.push(Cmd::Control(Action::WifiRadio {
+                    adapter: a.id.clone(),
+                    enabled: !a.enabled,
+                }));
+            }
+            if button(
+                c,
+                123.0,
+                73.0,
+                67.0,
+                crate::tr!("扫描", "Scan"),
+                "control-wifi-scan",
+                !busy && a.enabled,
+            ) {
+                cmds.push(Cmd::Control(Action::WifiScan(a.id.clone())));
+            }
+        }
+        if button(
+            c,
+            198.0,
+            73.0,
+            67.0,
+            crate::tr!("刷新", "Refresh"),
+            "control-wifi-refresh",
+            !busy,
+        ) {
+            cmds.push(Cmd::Control(Action::WifiRead));
+        }
+        if button(
+            c,
+            273.0,
+            73.0,
+            103.0,
+            crate::tr!("系统设置", "Windows"),
+            "control-wifi-settings",
+            true,
+        ) {
+            cmds.push(Cmd::Open("ms-settings:network-wifi".into()));
+        }
+        let networks: Vec<_> = self
+            .controls
+            .wifi
+            .networks
+            .iter()
+            .filter(|n| adapter.as_ref().is_some_and(|a| a.id == n.adapter))
+            .cloned()
+            .collect();
+        self.control_pages(c, 240.0, networks.len().saturating_sub(4));
+        for (i, n) in networks
+            .iter()
+            .enumerate()
+            .skip(self.controls.first)
+            .take(4)
+        {
+            let y = 105.0 + (i - self.controls.first) as f32 * 32.0;
+            let text = format!(
+                "{}{}",
+                if n.connected {
+                    "● "
+                } else if !n.profile.is_empty() {
+                    "✓ "
+                } else {
+                    ""
+                },
+                n.name
+            );
+            let r = c
+                .hit(43.0, y, 333.0, 29.0, ("control-wifi-network", i))
+                .on_hover_text(&n.name);
+            let chosen = self.controls.network.as_ref().is_some_and(|v| {
+                v.adapter == n.adapter && v.ssid == n.ssid && v.security == n.security
+            });
+            c.fill(
+                43.0,
+                y,
+                333.0,
+                29.0,
+                7.0,
+                Color32::from_white_alpha(if chosen { 38 } else { 14 }),
+            );
+            c.text(
+                53.0,
+                y + 19.0,
+                &c.fit(&text, 11.5, W::Semibold, 235.0),
+                11.5,
+                W::Semibold,
+                theme::WHITE,
+                H::Left,
+            );
+            c.text(
+                366.0,
+                y + 19.0,
+                &format!(
+                    "{}% {}",
+                    n.signal,
+                    if n.security == sys::Security::Open {
+                        "○"
+                    } else {
+                        "•"
+                    }
+                ),
+                10.0,
+                W::Regular,
+                theme::GRAY,
+                H::Right,
+            );
+            if r.clicked() && !busy {
+                self.controls.clear_input();
+                self.controls.network = Some(n.clone());
+            }
+        }
+        if networks.is_empty() {
+            line(
+                c,
+                144.0,
+                if adapter.as_ref().is_some_and(|a| a.hardware_off) {
+                    crate::tr!(
+                        "请检查飞行模式或无线硬件开关",
+                        "Check airplane mode or the hardware radio switch"
+                    )
+                } else {
+                    crate::tr!(
+                        "打开 Wi-Fi 后扫描附近网络",
+                        "Turn Wi-Fi on and scan nearby networks"
+                    )
+                },
+                theme::GRAY,
+            );
+        }
+        self.controls.editing = false;
+        if let Some(network) = self.controls.network.clone() {
+            let current = networks
+                .iter()
+                .find(|n| n.ssid == network.ssid && n.security == network.security);
+            if current.is_some_and(|n| n.connected) {
+                if button(
+                    c,
+                    43.0,
+                    271.0,
+                    333.0,
+                    crate::tr!("断开所选网络", "Disconnect selected network"),
+                    "control-wifi-disconnect",
+                    !busy,
+                ) {
+                    cmds.push(Cmd::Control(Action::WifiDisconnect(
+                        network.adapter.clone(),
+                    )));
+                }
+            } else if network.profile.is_empty() && network.security == sys::Security::System {
+                line(
+                    c,
+                    288.0,
+                    crate::tr!(
+                        "此网络请在系统设置中完成认证",
+                        "Complete this network's authentication in Windows"
+                    ),
+                    theme::GRAY,
+                );
+            } else {
+                if network.profile.is_empty() && network.security == sys::Security::Wpa2 {
+                    let rect = c.rect(43.0, 272.0, 213.0, 24.0);
+                    let mut ui = egui::Ui::new(
+                        c.ui.ctx().clone(),
+                        egui::Id::new(("control-wifi-form", c.live)),
+                        egui::UiBuilder::new()
+                            .layer_id(c.painter.layer_id())
+                            .max_rect(rect)
+                            .style(c.ui.style().clone()),
+                    );
+                    ui.set_clip_rect(c.painter.clip_rect());
+                    ui.set_opacity(c.painter.opacity());
+                    if !c.live || busy {
+                        ui.disable();
+                    }
+                    let r = ui.put(
+                        rect,
+                        egui::TextEdit::singleline(&mut self.controls.password)
+                            .password(true)
+                            .id(egui::Id::new("control-wifi-password"))
+                            .hint_text(crate::tr!("Wi-Fi 密码", "Wi-Fi password"))
+                            .font(c.font(11.0, W::Regular)),
+                    );
+                    self.controls.editing = r.has_focus();
+                    if r.gained_focus() {
+                        cmds.push(Cmd::Focus);
+                    }
+                } else {
+                    line(
+                        c,
+                        288.0,
+                        if network.profile.is_empty() {
+                            crate::tr!("开放网络", "Open network")
+                        } else {
+                            crate::tr!("使用已保存的凭据", "Use saved credentials")
+                        },
+                        theme::GRAY,
+                    );
+                }
+                if button(
+                    c,
+                    265.0,
+                    271.0,
+                    111.0,
+                    crate::tr!("连接", "Connect"),
+                    "control-wifi-connect",
+                    !busy && current.is_some() && adapter.as_ref().is_some_and(|a| a.enabled),
+                ) {
+                    let password = std::mem::take(&mut self.controls.password);
+                    self.controls.editing = false;
+                    cmds.push(Cmd::Control(Action::WifiConnect { network, password }));
+                }
+            }
+        }
+        if button(
+            c,
+            43.0,
+            299.0,
+            138.0,
+            crate::tr!("位置权限设置", "Location permissions"),
+            "control-wifi-location",
+            true,
+        ) {
+            cmds.push(Cmd::Open("ms-settings:privacy-location".into()));
+        }
+        // 把状态放在右侧，避免覆盖系统权限入口。
+        if busy {
+            c.text(
+                376.0,
+                317.0,
+                crate::tr!("正在处理…", "Working…"),
+                10.0,
+                W::Regular,
+                theme::CYAN,
+                H::Right,
+            );
+        }
+        if let Some(error) = self.controls.errors[1].as_deref().or_else(|| {
+            (!self.controls.wifi.note.is_empty()).then_some(self.controls.wifi.note.as_str())
+        }) {
+            c.text(
+                376.0,
+                316.0,
+                &c.fit(error, 10.0, W::Regular, 184.0),
+                10.0,
+                W::Regular,
+                theme::RED,
+                H::Right,
+            );
+            c.hit(188.0, 299.0, 188.0, 25.0, "control-wifi-error")
+                .on_hover_text(error);
+        }
+    }
+
+    fn control_memory(&mut self, c: &Card, cmds: &mut Vec<Cmd>) {
+        let s = &self.controls;
+        line(
+            c,
+            57.0,
+            &format!(
+                "{} {} / {}",
+                crate::tr!("系统可用", "Available"),
+                sys::mib(s.memory.available),
+                sys::mib(s.memory.total)
+            ),
+            theme::GRAY,
+        );
+        if button(
+            c,
+            296.0,
+            65.0,
+            80.0,
+            crate::tr!("刷新", "Refresh"),
+            "control-memory-refresh",
+            !s.busy[2],
+        ) {
+            cmds.push(Cmd::Control(Action::Memory));
+        }
+        let max = s.memory.processes.len().saturating_sub(5);
+        self.control_pages(c, 225.0, max);
+        for (i, p) in self
+            .controls
+            .memory
+            .processes
+            .iter()
+            .enumerate()
+            .skip(self.controls.first)
+            .take(5)
+        {
+            let y = 90.0 + (i - self.controls.first) as f32 * 26.0;
+            let on = self.controls.selected.contains(&p.target);
+            let r = c
+                .hit(43.0, y, 333.0, 24.0, ("control-memory-process", i))
+                .on_hover_text(format!("{} · PID {}", p.name, p.target.pid));
+            c.text(
+                43.0,
+                y + 17.0,
+                if on { "☑" } else { "□" },
+                12.0,
+                W::Regular,
+                if on { theme::CYAN } else { theme::GRAY },
+                H::Left,
+            );
+            c.text(
+                63.0,
+                y + 17.0,
+                &c.fit(&p.name, 11.0, W::Regular, 220.0),
+                11.0,
+                W::Regular,
+                theme::WHITE,
+                H::Left,
+            );
+            c.text(
+                376.0,
+                y + 17.0,
+                &sys::mib(p.working_set),
+                10.5,
+                W::Regular,
+                theme::GRAY,
+                H::Right,
+            );
+            if r.clicked() && !self.controls.busy[2] {
+                if on {
+                    self.controls.selected.remove(&p.target);
+                } else {
+                    self.controls.selected.insert(p.target.clone());
+                }
+            }
+        }
+        let label = format!(
+            "{} ({})",
+            crate::tr!("整理所选进程", "Trim selected"),
+            self.controls.selected.len()
+        );
+        if button(
+            c,
+            43.0,
+            256.0,
+            333.0,
+            &label,
+            "control-memory-trim",
+            !self.controls.busy[2] && !self.controls.selected.is_empty(),
+        ) {
+            cmds.push(Cmd::Control(Action::Trim(
+                self.controls.selected.iter().cloned().collect(),
+            )));
+        }
+        if let Some(r) = self
+            .controls
+            .trim
+            .as_ref()
+            .filter(|_| !self.controls.busy[2] && self.controls.errors[2].is_none())
+        {
+            line(
+                c,
+                299.0,
+                &format!(
+                    "{} → {} · 成功 {} / 失败 {} / 未测量 {}",
+                    sys::mib(r.before),
+                    sys::mib(r.after),
+                    r.succeeded,
+                    r.failed,
+                    r.unmeasured
+                ),
+                theme::CYAN,
+            );
+            line(
+                c,
+                316.0,
+                if r.note.is_empty() {
+                    crate::tr!(
+                        "工作集前后占用；应用可能重新占用内存",
+                        "Working set before / after; memory can grow again"
+                    )
+                } else {
+                    &r.note
+                },
+                theme::GRAY,
+            );
+        } else {
+            line(
+                c,
+                301.0,
+                crate::tr!(
+                    "手动整理当前用户的进程，内存可能回升",
+                    "Manually trim your processes; memory can grow again"
+                ),
+                theme::GRAY,
+            );
+        }
+        if self.controls.busy[2] || self.controls.errors[2].is_some() {
+            status(c, &self.controls, 2);
+        }
     }
 }
