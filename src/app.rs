@@ -2541,11 +2541,12 @@ impl App {
         let mut layout=Layout::new(self.settings.show_battery&&env.battery.is_some(),self.quota_bar_indices().len(),self.media.is_music()&&!bell,self.pomo.running,bell,self.pet_enabled(),self.weather_pill().is_some());
         let performance_bar=self.performance_on_bar();
         let performance_requested=self.performance_bar_enabled() && self.settings.performance_bar==crate::performance::BarStyle::Custom;
+        let control_charts=self.control_graphs_visible() && !env.fullscreen_hidden && !env.screen_locked;
         let performance_visible=!env.fullscreen_hidden && !env.screen_locked &&
-            (if self.open {self.page==PERFORMANCE_PAGE} else {(performance_bar || performance_requested) && self.notice.is_none() && !self.island_lyrics_active()});
-        let performance_detail=performance_visible && self.open && self.page==PERFORMANCE_PAGE;
+            (control_charts || if self.open {self.page==PERFORMANCE_PAGE && !self.control_center_open} else {(performance_bar || performance_requested) && self.notice.is_none() && !self.island_lyrics_active()});
+        let performance_detail=performance_visible && self.open && self.page==PERFORMANCE_PAGE && !self.control_center_open;
         let resident_power=if performance_requested && performance_visible && !self.open { self.settings.performance_visible_metrics() & crate::performance::Metric::POWER_MASK } else {0};
-        self.performance.tick_requested(self.module_on(PERFORMANCE_PAGE),performance_visible,performance_detail,self.settings.performance_temperature,resident_power,&ctx);
+        self.performance.tick_requested(self.module_on(PERFORMANCE_PAGE)||control_charts,performance_visible,performance_detail,self.module_on(PERFORMANCE_PAGE)&&self.settings.performance_temperature,resident_power,&ctx);
         // 鼠标移开收起再移回来，接着看刚才的详情；切到别的页面才回到设置里的起始页。
         if self.page!=PERFORMANCE_PAGE {self.performance.view=None;}
         if self.performance_on_bar() {layout.add_performance(self.settings.performance_bar.width(self.live_performance_metrics(),&self.settings.performance_metric_order));}

@@ -183,6 +183,16 @@ fn control_center_memory_trims_only_explicitly_selected_process_identities() {
     click_control(&mut h, "control-center-memory");
     h.frame(vec![]);
     h.cmds.clear();
+    click_control(&mut h, "control-memory-trim-all");
+    assert!(h.cmds.contains(&Cmd::Control(Action::Trim(
+        (0..8)
+            .map(|i| Target {
+                pid: 100 + i,
+                created: 7
+            })
+            .collect()
+    ))));
+    h.cmds.clear();
     click_control(&mut h, "control-memory-trim");
     assert!(h.cmds.is_empty());
     click_control(&mut h, ("control-memory-process", 0usize));
@@ -239,6 +249,7 @@ fn control_center_new_controls_fit_all_docks_and_render_device_previews() {
                     "control-wifi-scan",
                 ],
                 View::Memory => &["control-memory-trim", "control-memory-refresh"],
+                View::Metrics => &[],
             };
             for &id in ids {
                 let r = h
@@ -289,6 +300,120 @@ fn control_center_new_controls_fit_all_docks_and_render_device_previews() {
                 "2026-12-01",
             );
         }
+    }
+}
+
+fn history(h: &mut H) {
+    use std::time::{Duration, Instant};
+    let now = Instant::now();
+    h.app.performance.history = (0..60)
+        .map(|i| {
+            let reading = crate::performance::Reading {
+                cpu: Some(20.0 + (i % 18) as f32 * 2.0),
+                memory: Some(((4 + i / 15) as u64, 16)),
+                disk_active: Some(10.0 + (i % 12) as f32 * 5.0),
+                ..Default::default()
+            };
+            (now - Duration::from_secs(59 - i), reading)
+        })
+        .collect();
+    h.app.performance.latest = h.app.performance.history.back().unwrap().1.clone();
+}
+
+#[test]
+fn control_center_chart_selection_persists_and_can_hide_every_chart() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    history(&mut h);
+    h.app.show_control_center();
+    h.hover(H::local(150.0, 60.0), 1.0);
+    let original = h.app.settings.performance_metrics;
+    assert_eq!(h.app.settings.control_graphs, 0);
+    click_control(&mut h, "control-center-metrics");
+    h.frame(vec![]);
+    assert_eq!(h.app.controls.view, View::Metrics);
+    assert!(!h.app.control_graphs_visible());
+    for bit in [1u8, 2, 4] {
+        click_control(&mut h, ("control-graph-toggle", bit));
+        h.frame(vec![]);
+    }
+    assert_eq!(h.app.settings.control_graphs, 7);
+    assert_eq!(Settings::load().control_graphs, 7);
+    assert_eq!(h.app.settings.performance_metrics, original);
+    assert!(h.app.control_graphs_visible());
+    assert!(h.app.control_requests().is_empty());
+    for bit in [1u8, 2, 4] {
+        assert!(h
+            .ctx
+            .read_response(eframe::egui::Id::new((
+                "card",
+                true,
+                ("control-graph", bit)
+            )))
+            .is_some());
+    }
+    h.app.settings.visible_pages[crate::app::PERFORMANCE_PAGE] = false;
+    assert!(h.app.control_graphs_visible(), "曲线有独立的显示开关");
+    for bit in [1u8, 2, 4] {
+        click_control(&mut h, ("control-graph-toggle", bit));
+    }
+    assert_eq!(Settings::load().control_graphs, 0);
+    assert!(!h.app.control_graphs_visible());
+    h.app.settings.control_graphs = 255;
+    h.app.settings.save();
+    assert_eq!(Settings::load().control_graphs, 7);
+}
+
+#[test]
+fn control_center_charts_fit_all_skins_and_docks_and_render_preview() {
+    use crate::model::Dock;
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    for skin in Skin::ALL {
+        for dock in Dock::ALL {
+            let mut h = H::new();
+            history(&mut h);
+            h.app.settings.skin = skin;
+            h.app.settings.dock = dock;
+            h.app.settings.control_graphs = 7;
+            h.app.show_control_center();
+            h.app.controls.show(View::Metrics);
+            for _ in 0..70 {
+                super::frame_control_draw(&mut h, None, vec![]);
+            }
+            for bit in [1u8, 2, 4] {
+                let r = h
+                    .ctx
+                    .read_response(eframe::egui::Id::new((
+                        "card",
+                        true,
+                        ("control-graph", bit),
+                    )))
+                    .unwrap();
+                assert!(
+                    r.interact_rect.width() > 300.0 && r.interact_rect.height() > 60.0,
+                    "{skin:?}/{dock:?}/{bit} clipped"
+                );
+            }
+        }
+    }
+    if let Some(destination) = std::env::var_os("DAOZAI_CONTROL_PREVIEW_DIR") {
+        let destination = std::path::PathBuf::from(destination);
+        std::fs::create_dir_all(&destination).unwrap();
+        let mut h = H::new();
+        history(&mut h);
+        h.app.show_control_center();
+        h.app.controls.show(View::Metrics);
+        h.app.settings.control_graphs = 7;
+        let mut raster = super::feature_raster();
+        super::shoot_feature(
+            &mut h,
+            &mut raster,
+            &destination,
+            "control-center-metrics",
+            60,
+            Some(H::local(390.0, 280.0)),
+            "2026-12-01",
+        );
     }
 }
 

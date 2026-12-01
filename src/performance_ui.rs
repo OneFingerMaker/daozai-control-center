@@ -624,7 +624,7 @@ impl App {
 
     /// 折线 + 向基线渐隐的面积填充。`fill` 为 0 时只画线；`glow` 时线是霓虹三层。返回「现在」那一点。
     #[allow(clippy::too_many_arguments)]
-    fn plot(
+    pub(crate) fn plot(
         &self,
         c: &Card,
         value: impl Fn(&Reading) -> Option<f32>,
