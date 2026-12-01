@@ -227,6 +227,8 @@ pub enum Cmd {
     SetVolume(u32),
     /// 切换系统静音。
     ToggleMute,
+    /// 打开 Windows 自带的截图或区域录屏界面。
+    SystemCapture(crate::system_capture::Kind),
     /// 音量命令携带点击时的播放器身份，避免切换歌曲来源后误调其他应用。
     MusicVolume(Transport,String),
     /// v0.5.5：账号清单变了，让外壳重新同步收信线程。
@@ -887,6 +889,7 @@ pub struct App {
 
     // 切页
     pub(crate) page: usize,
+    pub(crate) control_center_open: bool,
     page_from: usize,
     #[cfg(feature="sdk-js")]
     status_pages: Vec<(String, String)>,
@@ -1155,6 +1158,7 @@ impl App {
             center_lock_a: 0.0,
             grip_hover_since: None,
             page: initial_page,
+            control_center_open: false,
             page_from: initial_page,
             #[cfg(feature="sdk-js")]
             status_pages,
@@ -1858,6 +1862,26 @@ impl App {
         self.w.tune(OPEN_W.0,OPEN_W.1);self.h.tune(OPEN_H.0,OPEN_H.1);
         self.w.target=PW;self.h.target=self.expanded_height();
     }
+
+    pub fn show_control_center(&mut self) {
+        self.show_page(self.page);
+        #[cfg(feature="sdk-js")]
+        {
+            self.plugins.clear_island_prompts();
+            self.plugin_keyboard = None;
+        }
+        self.cancel_edit();
+        self.subpage = None;
+        self.music_volume_open = false;
+        self.control_center_open = true;
+        self.hover_lock = false;
+        self.h.target = self.expanded_height();
+    }
+
+    pub fn capture_failed(&mut self, message: impl Into<String>) {
+        self.show_control_center();
+        self.say(message);
+    }
     pub(crate) fn window_layout(&self)->std::sync::MutexGuard<'_,crate::settings_window::State>{
         self.settings_window.lock().unwrap_or_else(|e|e.into_inner())
     }
@@ -1889,7 +1913,7 @@ impl App {
         self.page
     }
     pub fn is_plugin_status_page(&self) -> bool {
-        self.page >= PAGE_NAMES.len()
+        !self.control_center_open && self.page >= PAGE_NAMES.len()
     }
     /// 打开健康提醒设置里的「提醒时段」二级页（演示录制用）。
     pub fn show_health_time(&mut self) { self.health_time = true; }
@@ -2117,6 +2141,7 @@ impl App {
 
     /// 带过渡地切到某页。`dir` > 0 表示内容从右侧进入。
     pub(crate) fn go(&mut self, page: usize, dir: f32) {
+        if self.module_on(page) { self.control_center_open = false; }
         if page == self.page || !self.module_on(page) { return; }
         #[cfg(feature="sdk-js")]
         self.plugins.clear_island_prompts();
@@ -2137,6 +2162,13 @@ impl App {
         self.page_t0 = self.t;
         self.dots_target();
         self.cancel_edit();
+    }
+
+    pub fn collapse_for_capture(&mut self) {
+        self.open = false;
+        self.hold_open = false;
+        self.hover_lock = true;
+        self.forced_open_until = 0.0;
     }
 
     fn page_e(&self) -> f32 {
@@ -2388,6 +2420,7 @@ impl App {
     }
 
     fn page_content_height(&self)->f32 {
+        if self.control_center_open { return crate::control_center::HEIGHT; }
         #[cfg(feature="sdk-js")]
         {
             if let Some(index)=self.page.checked_sub(PAGE_NAMES.len()) {
@@ -2692,12 +2725,13 @@ impl App {
                 self.navigate_page(right);
             } else if scroll!=0.0 {
                 let cursor=env.cursor.unwrap()-(self.content_origin(win)+offset).to_vec2();
-                let mail_reading=inside && self.page==5 && self.mail.open_uid.is_some();
-                let mail_list=self.page==5 && !self.mail.accounts.is_empty() && self.mail.open_uid.is_none() && self.mail_list_bounds().contains(cursor);
-                let music_volume=self.page==0 && (Rect::from_min_max(Pos2::new(354.0,106.0),Pos2::new(380.0,130.0)).contains(cursor)
+                let control_volume=self.control_center_open && Rect::from_min_max(Pos2::new(87.0,65.0),Pos2::new(326.0,93.0)).contains(cursor);
+                let mail_reading=!self.control_center_open && inside && self.page==5 && self.mail.open_uid.is_some();
+                let mail_list=!self.control_center_open && self.page==5 && !self.mail.accounts.is_empty() && self.mail.open_uid.is_none() && self.mail_list_bounds().contains(cursor);
+                let music_volume=!self.control_center_open && self.page==0 && (Rect::from_min_max(Pos2::new(354.0,106.0),Pos2::new(380.0,130.0)).contains(cursor)
                     || self.music_volume_open && self.music_volume_bounds().contains(cursor));
                 #[cfg(feature="sdk-js")]
-                let status_scroll=self.plugin_canvas_frame.as_ref().is_some_and(|(page, frame)| {
+                let status_scroll=!self.control_center_open && (self.plugin_canvas_frame.as_ref().is_some_and(|(page, frame)| {
                     let pointer = env.cursor.unwrap();
                     *page==self.page && (frame.canvas_scroll.is_some_and(|area|area.contains(pointer))
                         || frame.form_scroll_areas.iter().any(|area|area.contains(pointer)))
@@ -2707,10 +2741,10 @@ impl App {
                         let (_,status,health)=self.plugins.status_page(id)?;
                         if health!=crate::plugin_status::StatusHealth::Ready {return None;}
                         crate::plugin_status_ui::status_scroll_area(status?,self.plugins.status_layout(id)?)
-                    }).is_some_and(|area|area.contains(cursor));
+                    }).is_some_and(|area|area.contains(cursor)));
                 #[cfg(not(feature="sdk-js"))]
                 let status_scroll=false;
-                if mail_reading || mail_list || music_volume || status_scroll {self.wheel_delta=0.0;}
+                if control_volume || mail_reading || mail_list || music_volume || status_scroll {self.wheel_delta=0.0;}
                 else {
                     // 累积高精度滚轮的小幅输入；停顿或反向时丢弃上一段余量。
                     if self.t-self.wheel_at>0.18 || self.wheel_delta*scroll<0.0 {self.wheel_delta=0.0;}
@@ -2724,7 +2758,7 @@ impl App {
                         let performance_max=if performance_list {self.performance_list_max()}else{0};
                         let clipboard_tab=self.page==3 && self.shelf_tab==1;
                         let clipboard_body=clipboard_tab && Rect::from_min_max(Pos2::new(42.0,31.0),Pos2::new(377.0,124.0)).contains(cursor);
-                        let list=match self.page {
+                        let list=if self.control_center_open {None}else{match self.page {
                             CALENDAR_PAGE=>self.calendar_scroll(cursor,env),
                             4 if Rect::from_min_max(Pos2::new(196.0,31.0),Pos2::new(377.0,124.0)).contains(cursor)
                                 =>Some((&mut self.todo_first,self.todos.items.len().saturating_sub(3))),
@@ -2735,7 +2769,7 @@ impl App {
                             PERFORMANCE_PAGE if performance_list && performance_max>0
                                 =>Some((&mut self.performance.list_first,performance_max)),
                             _=>None,
-                        };
+                        }};
                         let content_scrolls=list.as_ref().is_some_and(|(_,max)|*max>0);
                         let scrolled=list.is_some_and(|(first,max)|{
                             let target=if next {(*first+1).min(max)}else{first.saturating_sub(1)};
@@ -2751,7 +2785,8 @@ impl App {
                 }
             }
         } else {self.wheel_delta=0.0;}
-        let volume_dragging=self.music_volume_open && ctx.is_being_dragged(egui::Id::new(("card-drag",true,"m-volume-track")));
+        let volume_dragging=self.music_volume_open && ctx.is_being_dragged(egui::Id::new(("card-drag",true,"m-volume-track")))
+            || self.control_center_open && ctx.is_being_dragged(egui::Id::new(("card-drag",true,"control-center-volume")));
         if opening_area_hovered && !page_hover && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.hover_lock = true;
         }
@@ -3196,7 +3231,7 @@ impl App {
 
     #[cfg(all(windows, feature="sdk-js"))]
     fn active_file_drop(&self, env: &Env) -> Option<&str> {
-        if !self.open || self.reveal <= 0.95 || self.drag_hot || self.drag_departing || self.is_editing()
+        if self.control_center_open || !self.open || self.reveal <= 0.95 || self.drag_hot || self.drag_departing || self.is_editing()
             || self.position_drag.is_some() || self.drag_glide.is_some()
             || self.plugin_notice_detail_open() || env.screen_locked || env.fullscreen_hidden
             || self.page_from != self.page && self.page_e() < PAGE_TURN_DURATION
@@ -4250,6 +4285,11 @@ impl App {
     }
 
     fn panel_body(&mut self, c: &Card, env: &Env, cmds: &mut Vec<Cmd>) -> bool {
+        if self.control_center_open {
+            self.draw_control_center(c, env, cmds);
+            self.nav(c);
+            return false;
+        }
         let settings_card=if self.side() {c.edge_control(380.0,4.0,28.0,28.0)} else {Some(c.clone())};
         if let Some(c)=settings_card {
             let settings=c.hit(380.0,4.0,28.0,28.0,"page-settings").on_hover_text(crate::tr!("打开{}设置窗口", "Open {} settings";self.navigation_page_name(self.page)));
@@ -4411,7 +4451,14 @@ impl App {
 
     fn nav(&mut self, c: &Card) {
         let all_pages:Vec<_>=self.navigation_pages().collect();
-        if all_pages.len()<2 { return; }
+        if all_pages.is_empty() { return; }
+        if all_pages.len() == 1 {
+            if self.draw_control_center_shortcut(c, PW / 2.0, self.page_height.pos - 13.0) {
+                if self.control_center_open { self.control_center_open = false; }
+                else { self.show_control_center(); }
+            }
+            return;
+        }
         let shortcuts = self.page_shortcuts_enabled();
         if !shortcuts || !self.settings.hide_page_arrows {
             // 停靠方式决定箭头的锚点，切页改变面板高度时仍可原地点击。
@@ -4461,7 +4508,9 @@ impl App {
         let shortcut_slot = 26.0;
         let group_gap = 14.0;
         let shortcut_width = if shortcuts { shortcut_slot * pages.len() as f32 + group_gap } else { 0.0 };
-        let mut x = (PW - dots_width - shortcut_width) / 2.0;
+        let mut x = (PW - dots_width - shortcut_width - 28.0) / 2.0;
+        let center_clicked = self.draw_control_center_shortcut(c, x + 11.0, dot_y.min(self.page_height.pos - 13.0));
+        x += 28.0;
         let mut clicked = None;
         if shortcuts {
             let row_width = dots_width + shortcut_width;
@@ -4533,6 +4582,10 @@ impl App {
         if let Some(i) = clicked {
             let dir = if all_pages.iter().position(|&page|page==i).is_some_and(|index|index>current) {1.0}else{-1.0};
             self.go(i, dir);
+        }
+        if center_clicked {
+            if self.control_center_open { self.control_center_open = false; }
+            else { self.show_control_center(); }
         }
     }
 
