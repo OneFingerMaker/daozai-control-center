@@ -1,3 +1,29 @@
+## 控制中心二次开发分支
+
+本分支基于上游 v0.6.73 的 `f133b4abb2974e5b2e7137b9ee7bc182fc3f03b3`，保留原有页面编号、配置格式、功能模块与插件体系。
+
+- 启动后优先展示控制中心；展开面板底部的滑杆图标可随时进入，返回箭头恢复原页面。
+- 系统音量支持点击、拖动、滚轮及静音，沿用系统总音量接口；播放器独立音量保持原有行为。
+- “截图”“录屏”分别调用 Windows 的 `Win + Shift + S`、`Win + Shift + R`。录屏需要 Windows 11 和支持录屏的新版截图工具，开始和停止由系统工具控制。
+- 触发前先隐藏岛体，再发送快捷键；发送失败会恢复面板并显示提示。快捷键送出不表示已经开始录制。
+- “截图和录屏中隐藏岛仔”复用原有窗口排除能力；材质要求排除时保持有效状态。
+
+开发包请完整解压，先退出原版，再运行 `启动控制中心测试版.cmd`。脚本使用独立数据目录，首次启动需要自行连接邮箱、日历和 AI 服务。
+
+Windows 构建和打包沿用原流程，保留 `sdk-js,sdk-material` 功能配置；完整安装包还需通过 `scripts/package.ps1` 构建并嵌入无线电量增强组件。当前跨平台生成的开发包未嵌入该组件，可在原有设备设置中按需获取已发布组件。
+
+在已准备 Rust、MSVC C++ 工具和 Windows SDK 的 Windows 开发终端中：
+
+```powershell
+$env:DAOZAI_TEST_BUILD = "1"
+cargo test --locked --all-targets --features record,sdk-js,sdk-material --target x86_64-pc-windows-msvc -- --test-threads=1
+cargo build --locked --features sdk-js,sdk-material --bin daozai --bin daozai-codex-adapter --target x86_64-pc-windows-msvc
+```
+
+Windows 真机验收包括：切换输出设备后音量同步、截图选择与取消、录屏开始与停止、截图排除、多屏缩放、四边停靠及插件页面切换。跨平台界面测试不能替代这些验收。
+
+---
+
 <div align="center">
 
 <img src="assets/daozai-logo.png" width="112" alt="岛仔" />
