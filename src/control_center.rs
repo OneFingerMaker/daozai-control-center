@@ -1,7 +1,7 @@
 //! 控制中心复用现有面板与导航，不改变原页面编号、排序或插件身份。
 use crate::system_controls::{self as sys, Action, View};
 use crate::{
-    app::{App, Cmd, Env, PW},
+    app::{App, Cmd, Env},
     paint::{self, Card, H},
     system_capture::Kind,
     theme::{self, W},
@@ -100,6 +100,7 @@ impl App {
             View::Displays => crate::tr!("屏幕亮度", "Display brightness"),
             View::Wifi => "Wi-Fi",
             View::Memory => crate::tr!("内存清理", "Memory cleanup"),
+            View::Metrics => crate::tr!("性能曲线", "Performance charts"),
         };
         c.text(38.0, 25.0, title, 18.0, W::Bold, theme::WHITE, H::Left);
         let back = c
@@ -118,6 +119,7 @@ impl App {
                 View::Displays => self.control_displays(c, cmds),
                 View::Wifi => self.control_wifi(c, cmds),
                 View::Memory => self.control_memory(c, cmds),
+                View::Metrics => self.control_metrics(c),
                 _ => {}
             }
             return;
@@ -234,8 +236,8 @@ impl App {
             let response = c
                 .hit(x, 105.0, 162.0, 53.0, id)
                 .on_hover_text(crate::tr!(
-                    "打开 Windows 自带工具",
-                    "Open the built-in Windows tool"
+                    "打开 Windows 自带工具；录屏需 Windows 11 和新版截图工具",
+                    "Open the built-in Windows tool; recording needs Windows 11 and an updated Snipping Tool"
                 ))
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             let (hover, press) = c.hover_t(&response);
@@ -286,43 +288,29 @@ impl App {
                 self.controls.show(view);
             }
         }
-        let memory = &self.controls.memory;
-        let info = if memory.total > 0 {
-            format!(
-                "{} / {}",
-                sys::mib(memory.available),
-                sys::mib(memory.total)
-            )
-        } else {
-            crate::tr!("查看当前用户的进程", "View your processes").into()
-        };
-        c.text(
-            376.0,
-            281.0,
-            &c.fit(&info, 10.0, W::Regular, 162.0),
-            10.0,
-            W::Regular,
-            theme::GRAY,
-            H::Right,
-        );
-        c.text(
+        if button(
+            c,
             43.0,
-            281.0,
-            crate::tr!("扫描、连接与无线开关", "Scan, connect and radio"),
-            10.0,
-            W::Regular,
-            theme::GRAY,
-            H::Left,
-        );
+            270.0,
+            333.0,
+            crate::tr!(
+                "性能曲线 · 自选显示",
+                "Performance charts · choose what to show"
+            ),
+            "control-center-metrics",
+            true,
+        ) {
+            self.controls.show(View::Metrics);
+        }
         #[cfg(all(windows, feature = "sdk-material"))]
         let forced = self.material_capture_forced;
         #[cfg(not(all(windows, feature = "sdk-material")))]
         let forced = false;
-        let privacy = c.hit(43.0, 290.0, 333.0, 25.0, "control-center-exclude-capture")
+        let privacy = c.hit(43.0, 300.0, 333.0, 25.0, "control-center-exclude-capture")
             .on_hover_text(if forced { crate::tr!("当前材质需要隐藏岛仔，停用后恢复原设置", "The current material requires capture exclusion. Your preference returns when it is disabled.") } else { "" });
         c.text(
             43.0,
-            307.0,
+            317.0,
             crate::tr!("截图和录屏中隐藏岛仔", "Hide Daozai in captures"),
             11.0,
             W::Regular,
@@ -335,7 +323,7 @@ impl App {
                 .unwrap_or(self.settings.exclude_from_capture);
         c.fill(
             348.0,
-            295.0,
+            305.0,
             28.0,
             15.0,
             7.5,
@@ -345,23 +333,11 @@ impl App {
                 Color32::from_gray(65)
             },
         );
-        c.circle(if on { 368.5 } else { 355.5 }, 302.5, 5.0, theme::WHITE);
+        c.circle(if on { 368.5 } else { 355.5 }, 312.5, 5.0, theme::WHITE);
         if privacy.clicked() && !forced {
             self.capture_exclusion_request = Some(!on);
             self.capture_exclusion_error = None;
         }
-        c.text(
-            PW / 2.0,
-            326.0,
-            crate::tr!(
-                "录屏需 Windows 11 和新版截图工具",
-                "Recording requires Windows 11 and an updated Snipping Tool"
-            ),
-            10.0,
-            W::Regular,
-            theme::GRAY,
-            H::Center,
-        );
     }
 
     fn control_brightness(&mut self, c: &Card, y: f32, cmds: &mut Vec<Cmd>) {
@@ -850,6 +826,23 @@ impl App {
             ),
             theme::GRAY,
         );
+        if button(
+            c,
+            43.0,
+            65.0,
+            245.0,
+            crate::tr!("一键整理当前用户进程", "Trim your accessible processes"),
+            "control-memory-trim-all",
+            !s.busy[2] && !s.memory.processes.is_empty(),
+        ) {
+            cmds.push(Cmd::Control(Action::Trim(
+                s.memory
+                    .processes
+                    .iter()
+                    .map(|p| p.target.clone())
+                    .collect(),
+            )));
+        }
         if button(
             c,
             296.0,

@@ -18,6 +18,7 @@ pub enum View {
     Displays,
     Wifi,
     Memory,
+    Metrics,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Display {
@@ -240,6 +241,7 @@ impl State {
             View::Displays => vec![0],
             View::Wifi => vec![1],
             View::Memory => vec![2],
+            View::Metrics => vec![],
         };
         lanes
             .into_iter()

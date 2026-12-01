@@ -76,6 +76,7 @@ mod weather_source_ui;
 mod qweather;
 mod pages;
 mod control_center;
+mod control_metrics;
 pub mod system_controls;
 pub mod system_capture;
 mod extras;
