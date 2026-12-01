@@ -6,7 +6,7 @@ impl crate::app::App {
         let defaults=if self.side() {[CLOCK,WEATHER,BLUETOOTH,BATTERY,PERFORMANCE,MUSIC,FOCUS,QUOTA,PET]}
             else if self.settings.show_battery {DEFAULT_ORDER}
             else {[QUOTA,PET,CLOCK,WEATHER,BATTERY,MUSIC,FOCUS,PERFORMANCE,BLUETOOTH]};
-        let default: Vec<_> = defaults.into_iter().map(ResidentItem::Builtin).collect();
+        let default: Vec<_> = defaults.into_iter().filter(|&slot|slot!=FOCUS).map(ResidentItem::Builtin).collect();
         #[cfg(feature="sdk-js")]
         let plugins: Vec<_> = self.plugins.pinned_items().map(|(id, name)| {
             (ResidentItem::Plugin(id.to_owned()), name.to_owned(), self.plugins.pinned_preview(id, ui))
@@ -14,6 +14,7 @@ impl crate::app::App {
         #[cfg(feature="sdk-js")]
         let default: Vec<_> = default.into_iter().chain(plugins.iter().map(|(item, _, _)| item.clone())).collect();
         let mut order=self.settings.resident_order.clone();
+        order.retain(|item|*item!=ResidentItem::Builtin(FOCUS));
         for item in &default {
             if !order.contains(item) { order.push(item.clone()); }
         }
@@ -33,7 +34,7 @@ impl crate::app::App {
         let performance_width=self.settings.performance_bar.width(self.settings.performance_visible_metrics(),&self.settings.performance_metric_order);
         let performance_enabled=self.module_on(crate::app::PERFORMANCE_PAGE) && performance_width>0.0;
         let performance_width=if performance_enabled {performance_width}else{20.0};
-        let mut layout=Layout::new(true,count.max(1),true,true,false,true,true);
+        let mut layout=Layout::new(true,count.max(1),true,false,false,true,true);
         layout.add_performance(performance_width);
         let wireless_width=self.wireless_bar_width();
         layout.append_bluetooth(if wireless_width>0.0 {wireless_width}else{24.0});

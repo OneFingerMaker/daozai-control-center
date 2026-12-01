@@ -62,10 +62,13 @@ impl ResidentItem {
         if (6..=8).contains(&builtin_count) && !order.contains(&BLUETOOTH.into()) {
             order.push(BLUETOOTH.into());
         }
+        // 接受新版本不含专注的排序，验证其余组件后移除旧专注占位。
+        if !order.contains(&FOCUS.into()) {order.push(FOCUS.into());}
         if order.iter().any(|item| matches!(item, Self::Builtin(slot) if !DEFAULT_ORDER.contains(slot)))
             || !DEFAULT_ORDER.iter().all(|&slot| order.contains(&slot.into())) {
             return Vec::new();
         }
+        order.retain(|item|*item!=Self::Builtin(FOCUS));
         order
     }
 }

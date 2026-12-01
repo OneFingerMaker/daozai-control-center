@@ -30,7 +30,6 @@ pub struct Palette {
 }
 
 /// 经典皮肤的原色基准，供外观资源包替换部分令牌。
-#[cfg(feature = "sdk-js")]
 pub(crate) const CLASSIC: Palette = Palette { paper: [0, 0, 0], ink: [255, 255, 255], accent: None, dark_alpha: 1.0, lift: 1.0, darken: 1.0, chip: 1.0, glass_chrome: false };
 
 /// 奶油（参考 Oyen）：暖白底、深棕字、橙色强调。

@@ -211,7 +211,7 @@ fn control_center_memory_trims_only_explicitly_selected_process_identities() {
     click_control(&mut h, "control-list-next");
     assert!(h.app.controls.first > 0);
     h.wheel(120.0);
-    assert_eq!(h.app.page(), original);
+    assert_eq!(h.app.page(), crate::app::CONTROL_CENTER_PAGE);
     assert!(h.app.control_center_open);
     click_control(&mut h, "control-center-back");
     h.frame(vec![]);
@@ -427,7 +427,7 @@ fn control_center_preserves_original_pages_and_returns_to_them() {
     h.app.show_control_center();
     h.hover(H::local(150.0, 60.0), 1.0);
     assert!(h.app.control_center_open);
-    assert_eq!(h.app.page(), crate::app::WEATHER_PAGE);
+    assert_eq!(h.app.page(), crate::app::CONTROL_CENTER_PAGE);
     assert_eq!(h.app.settings.page_order, order);
     assert_eq!(h.app.settings.visible_pages, enabled);
     h.click(H::local(21.0, 18.0));
@@ -437,6 +437,7 @@ fn control_center_preserves_original_pages_and_returns_to_them() {
     // 唯一启用的原页面仍可进入控制中心，也可通过导航回到原页面。
     h.app.settings.visible_pages.fill(false);
     h.app.settings.visible_pages[crate::app::WEATHER_PAGE] = true;
+    h.app.settings.visible_pages[crate::app::CONTROL_CENTER_PAGE] = true;
     h.hover(H::local(150.0, 60.0), 0.7);
     let shortcut = h
         .ctx
@@ -713,7 +714,8 @@ fn control_center_suspends_the_covered_plugins_keyboard_session() {
         h.frame(vec![]);
     }
     assert!(h.app.control_center_open);
-    assert_eq!(h.app.page(), plugin_page);
+    assert_eq!(h.app.page(), crate::app::CONTROL_CENTER_PAGE);
+    assert_ne!(h.app.page(), plugin_page);
     assert!(
         h.app.plugins.status_pages().any(|(plugin, _)| plugin == id),
         "覆盖面板不能卸载或停用原插件"

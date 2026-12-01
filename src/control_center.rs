@@ -103,6 +103,13 @@ impl App {
             View::Metrics => crate::tr!("性能曲线", "Performance charts"),
         };
         c.text(38.0, 25.0, title, 18.0, W::Bold, theme::WHITE, H::Left);
+        let settings=c.hit(380.0,4.0,28.0,28.0,"page-settings")
+            .on_hover_text(crate::tr!("控制中心设置", "Control Center Settings"));
+        paint::gear(&c.scaled(394.0,18.0,0.8),394.0,18.0,theme::GRAY);
+        if settings.clicked(){
+            self.settings_tab=crate::extras::SETTINGS_TAB_CONTROL_CENTER;
+            self.open_settings();
+        }
         let back = c
             .hit(9.0, 6.0, 26.0, 25.0, "control-center-back")
             .on_hover_text(crate::tr!("返回原页面", "Back to previous page"));
@@ -110,7 +117,7 @@ impl App {
         if back.clicked() {
             self.controls.show(View::Home);
             if view == View::Home {
-                self.control_center_open = false;
+                self.leave_control_center();
             }
             return;
         }
