@@ -59,6 +59,7 @@ struct Shell {
     system_rx: std::sync::mpsc::Receiver<daozai::system::Observation>,
     fullscreen: Option<daozai::display_layout::Bounds>,
     input_state:daozai::input::Monitor,
+    controls:daozai::system_controls::Service,
     #[cfg(windows)]
     input_keys:Option<daozai::input::Shortcuts>,
     #[cfg(windows)]
@@ -268,6 +269,13 @@ impl Shell {
         std::process::exit(0);
     }
 
+    fn control_action(&mut self,action:daozai::system_controls::Action) {
+        if !self.app.control_begin(&action) {return;}
+        let lane=action.lane();
+        if let Err(error)=self.controls.submit(action) {
+            self.app.control_event(daozai::system_controls::Event{lane,result:Err(error)});
+        }
+    }
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         diagnostics::graphics(cc);
         let running_compat=cc.wgpu_render_state.is_some();
@@ -402,6 +410,7 @@ impl Shell {
             #[cfg(windows)] system_rx,
             fullscreen:None,
             input_state:daozai::input::Monitor::new(initial_input),
+            controls:daozai::system_controls::Service::new(cc.egui_ctx.clone()),
             #[cfg(windows)] input_keys:daozai::input::Shortcuts::start(),
             #[cfg(windows)] incoming,
             #[cfg(windows)] messengers:Default::default(),
@@ -625,6 +634,8 @@ impl eframe::App for Shell {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        for event in self.controls.poll() {self.app.control_event(event);}
+        for action in self.app.control_requests() {self.control_action(action);}
         let update_start=Instant::now();
         #[cfg(all(windows, feature = "sdk-js", feature = "sdk-material"))]
         self.reconcile_material(ctx, _frame.wgpu_render_state());
@@ -1259,6 +1270,7 @@ impl eframe::App for Shell {
                     #[cfg(windows)] daozai::system::toggle_mute();
                     self.volume_quiet=PollClock::now();
                 },
+                Cmd::Control(action)=>self.control_action(action),
                 Cmd::SystemCapture(kind)=>{
                     #[cfg(windows)] {
                         if self.native.is_none() {
