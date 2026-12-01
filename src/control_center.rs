@@ -99,7 +99,7 @@ impl App {
             View::Home => crate::tr!("控制中心", "Control Center"),
             View::Displays => crate::tr!("屏幕亮度", "Display brightness"),
             View::Wifi => "Wi-Fi",
-            View::Memory => crate::tr!("内存清理", "Memory cleanup"),
+            View::Memory => crate::tr!("内存优化", "Memory"),
             View::Metrics => crate::tr!("性能曲线", "Performance charts"),
         };
         c.text(38.0, 25.0, title, 18.0, W::Bold, theme::WHITE, H::Left);
@@ -280,7 +280,7 @@ impl App {
             (
                 214.0,
                 View::Memory,
-                crate::tr!("内存清理", "Memory cleanup"),
+                crate::tr!("内存优化", "Memory optimization"),
                 "control-center-memory",
             ),
         ] {
@@ -826,34 +826,179 @@ impl App {
             ),
             theme::GRAY,
         );
-        if button(
-            c,
-            43.0,
-            65.0,
-            245.0,
-            crate::tr!("一键整理当前用户进程", "Trim your accessible processes"),
-            "control-memory-trim-all",
-            !s.busy[2] && !s.memory.processes.is_empty(),
-        ) {
-            cmds.push(Cmd::Control(Action::Trim(
-                s.memory
-                    .processes
-                    .iter()
-                    .map(|p| p.target.clone())
-                    .collect(),
-            )));
+        for (x, processes, label, id) in [
+            (
+                43.0,
+                false,
+                crate::tr!("系统优化", "System"),
+                "control-memory-system",
+            ),
+            (
+                161.0,
+                true,
+                crate::tr!("进程整理", "Processes"),
+                "control-memory-processes",
+            ),
+        ] {
+            if button(c, x, 65.0, 110.0, label, id, true) {
+                self.controls.memory_processes = processes;
+            }
+            if self.controls.memory_processes == processes {
+                c.fill(x + 15.0, 88.0, 80.0, 2.0, 1.0, theme::CYAN);
+            }
         }
         if button(
             c,
-            296.0,
+            288.0,
             65.0,
-            80.0,
+            88.0,
             crate::tr!("刷新", "Refresh"),
             "control-memory-refresh",
-            !s.busy[2],
+            !self.controls.busy[2],
         ) {
             cmds.push(Cmd::Control(Action::Memory));
         }
+        if self.controls.memory_processes {
+            self.control_memory_processes(c, cmds);
+        } else {
+            self.control_memory_optimization(c, cmds);
+        }
+    }
+
+    fn control_memory_optimization(&mut self, c: &Card, cmds: &mut Vec<Cmd>) {
+        let s = &mut self.controls;
+        for (i, region) in sys::MemoryRegion::ALL.into_iter().enumerate() {
+            let selected = match region {
+                sys::MemoryRegion::WorkingSets => &mut s.optimize_options.working_sets,
+                sys::MemoryRegion::FileCache => &mut s.optimize_options.file_cache,
+                sys::MemoryRegion::LowPriorityStandby => {
+                    &mut s.optimize_options.low_priority_standby
+                }
+            };
+            let y = 98.0 + i as f32 * 36.0;
+            let response = c
+                .hit(43.0, y, 333.0, 34.0, ("control-memory-region", i))
+                .on_hover_text(region.description());
+            c.text(
+                43.0,
+                y + 16.0,
+                if *selected { "☑" } else { "□" },
+                12.0,
+                W::Regular,
+                if *selected { theme::CYAN } else { theme::GRAY },
+                H::Left,
+            );
+            c.text(
+                63.0,
+                y + 16.0,
+                region.title(),
+                11.5,
+                W::Semibold,
+                theme::WHITE,
+                H::Left,
+            );
+            c.text(
+                63.0,
+                y + 30.0,
+                &c.fit(region.description(), 9.5, W::Regular, 313.0),
+                9.5,
+                W::Regular,
+                theme::GRAY,
+                H::Left,
+            );
+            if response.clicked() && c.live && !s.busy[2] {
+                *selected = !*selected;
+            }
+        }
+        if button(
+            c,
+            43.0,
+            211.0,
+            333.0,
+            crate::tr!(
+                "一键优化 · 需要管理员授权",
+                "Optimize · administrator approval"
+            ),
+            "control-memory-optimize",
+            !s.busy[2] && s.optimize_options.mask() != 0,
+        ) {
+            cmds.push(Cmd::Control(Action::Optimize(s.optimize_options)));
+        }
+        if let Some(result) = s
+            .optimization
+            .as_ref()
+            .filter(|_| !s.busy[2] && s.errors[2].is_none())
+        {
+            let after = result
+                .after_available
+                .map(sys::mib)
+                .unwrap_or_else(|| crate::tr!("未能测量", "Unavailable").into());
+            let summary = format!(
+                "{} {}/{} · {} {} → {}",
+                crate::tr!("完成", "Completed"),
+                result.succeeded(),
+                result.steps.len(),
+                crate::tr!("可用", "Available"),
+                sys::mib(result.before_available),
+                after
+            );
+            line(
+                c,
+                254.0,
+                &summary,
+                if result.succeeded() == result.steps.len() {
+                    theme::CYAN
+                } else {
+                    theme::RED
+                },
+            );
+            c.hit(43.0, 238.0, 333.0, 20.0, "control-memory-optimize-result")
+                .on_hover_text(format!("{summary}\n{}\n{}", crate::tr!(
+                    "系统可用内存的前后快照；变化也受其他程序影响，内存可能回升。",
+                    "Available-memory snapshots; other programs affect the change and memory can grow again."
+                ), result.note));
+            for (i, step) in result.steps.iter().enumerate() {
+                line(
+                    c,
+                    274.0 + i as f32 * 17.0,
+                    &format!("{} · {}", step.region.title(), step.status.label()),
+                    if step.status == sys::OptimizeStatus::Succeeded {
+                        theme::GRAY
+                    } else {
+                        theme::RED
+                    },
+                );
+            }
+            if !result.note.is_empty() {
+                line(c, 326.0, &result.note, theme::RED);
+            }
+        } else if !s.busy[2] && s.errors[2].is_none() {
+            line(
+                c,
+                261.0,
+                crate::tr!(
+                    "点击后申请管理员权限，仅本次优化使用",
+                    "Requests administrator approval for this operation"
+                ),
+                theme::GRAY,
+            );
+            line(
+                c,
+                281.0,
+                crate::tr!(
+                    "应用可能重新占用内存，不会关闭程序",
+                    "Apps may use memory again; no programs are closed"
+                ),
+                theme::GRAY,
+            );
+        }
+        if s.busy[2] || s.errors[2].is_some() {
+            status(c, s, 2);
+        }
+    }
+
+    fn control_memory_processes(&mut self, c: &Card, cmds: &mut Vec<Cmd>) {
+        let s = &self.controls;
         let max = s.memory.processes.len().saturating_sub(5);
         self.control_pages(c, 225.0, max);
         for (i, p) in self
@@ -914,13 +1059,31 @@ impl App {
             c,
             43.0,
             256.0,
-            333.0,
+            195.0,
             &label,
             "control-memory-trim",
             !self.controls.busy[2] && !self.controls.selected.is_empty(),
         ) {
             cmds.push(Cmd::Control(Action::Trim(
                 self.controls.selected.iter().cloned().collect(),
+            )));
+        }
+        if button(
+            c,
+            246.0,
+            256.0,
+            130.0,
+            crate::tr!("整理全部进程", "Trim all"),
+            "control-memory-trim-all",
+            !self.controls.busy[2] && !self.controls.memory.processes.is_empty(),
+        ) {
+            cmds.push(Cmd::Control(Action::Trim(
+                self.controls
+                    .memory
+                    .processes
+                    .iter()
+                    .map(|p| p.target.clone())
+                    .collect(),
             )));
         }
         if let Some(r) = self
