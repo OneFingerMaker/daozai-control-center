@@ -18,6 +18,7 @@ use std::{
 
 pub(crate) const HEIGHT: f32 = 360.0;
 const MAX_ROWS: usize = 24;
+const MAX_UNDO: usize = 64;
 const MAX_EDGES: [Option<u32>; 4] = [None, Some(1920), Some(1280), Some(640)];
 
 pub(crate) fn source_canvas() -> Rect {
@@ -101,6 +102,11 @@ pub(crate) struct Row {
     pub cancel_requested: bool,
 }
 
+enum DiscardAction {
+    Close,
+    Load(PathBuf),
+}
+
 pub(crate) struct State {
     engine: Option<ImageTasks>,
     loading: Option<TaskId>,
@@ -108,6 +114,8 @@ pub(crate) struct State {
     source_texture: Option<TextureHandle>,
     mask_texture: Option<TextureHandle>,
     pub redactions: Vec<Redaction>,
+    undo: Vec<Vec<Redaction>>,
+    discard: Option<DiscardAction>,
     drag_start: Option<Pos2>,
     zoom: f32,
     pan: Vec2,
@@ -124,7 +132,8 @@ pub(crate) struct State {
     result: Option<(TaskId, OutputImage)>,
     result_texture: Option<TextureHandle>,
     copy_rx: Option<mpsc::Receiver<Result<(), String>>>,
-    copy_name: Option<String>,
+    copy_path: Option<PathBuf>,
+    copy_feedback: Vec<(PathBuf, String)>,
     pub message: Option<String>,
     first: usize,
     filter: JobFilter,
@@ -139,6 +148,8 @@ impl Default for State {
             source_texture: None,
             mask_texture: None,
             redactions: Vec::new(),
+            undo: Vec::new(),
+            discard: None,
             drag_start: None,
             zoom: 1.0,
             pan: Vec2::ZERO,
@@ -155,7 +166,8 @@ impl Default for State {
             result: None,
             result_texture: None,
             copy_rx: None,
-            copy_name: None,
+            copy_path: None,
+            copy_feedback: Vec::new(),
             message: None,
             first: 0,
             filter: JobFilter::All,
@@ -298,7 +310,6 @@ impl State {
             self.result = Some(result);
             self.result_texture = None;
             self.tab = Tab::Result;
-            self.message = None;
             true
         } else {
             false
@@ -379,12 +390,28 @@ impl State {
                 });
             return Some(format!("{phase} {active}"));
         }
-        let unread = self
-            .rows
-            .iter()
-            .filter(|row| row.status.is_terminal() && !row.seen)
-            .count();
-        (unread > 0).then(|| crate::tr!("结果 {unread}", "Done {unread}";).into())
+        let mut done = 0;
+        let mut failed = 0;
+        let mut cancelled = 0;
+        for row in self.rows.iter().filter(|row| !row.seen) {
+            match row.status {
+                TaskStatus::Success(_) => done += 1,
+                TaskStatus::Failed(_) => failed += 1,
+                TaskStatus::Cancelled => cancelled += 1,
+                _ => {}
+            }
+        }
+        let mut parts = Vec::new();
+        if failed > 0 {
+            parts.push(crate::tr!("失败 {failed}", "Failed {failed}";));
+        }
+        if cancelled > 0 {
+            parts.push(crate::tr!("取消 {cancelled}", "Cancelled {cancelled}";));
+        }
+        if done > 0 {
+            parts.push(crate::tr!("结果 {done}", "Done {done}";));
+        }
+        (!parts.is_empty()).then(|| parts.join(" · "))
     }
     fn reset_view(&mut self) {
         self.drag_start = None;
@@ -407,7 +434,48 @@ impl State {
         self.keyboard_active = false;
         self.keyboard_focus_requested = false;
     }
+    pub(crate) fn handle_discard_escape(&mut self, ctx: &egui::Context) -> bool {
+        if self.discard.is_some()
+            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.discard = None;
+            true
+        } else {
+            false
+        }
+    }
+    fn remember_redactions(&mut self) {
+        if self.undo.len() == MAX_UNDO {
+            self.undo.remove(0);
+        }
+        self.undo.push(self.redactions.clone());
+    }
+    fn undo_redactions(&mut self) {
+        if let Some(previous) = self.undo.pop() {
+            self.redactions = previous;
+        } else {
+            self.redactions.pop();
+        }
+    }
+    fn close_image(&mut self) {
+        if let Some(id) = self.loading.take() {
+            self.engine().cancel(id);
+        }
+        self.source = None;
+        self.source_texture = None;
+        self.redactions.clear();
+        self.undo.clear();
+        self.reset_view();
+    }
     fn load(&mut self, path: PathBuf) -> Result<(), String> {
+        if !self.redactions.is_empty() {
+            self.discard = Some(DiscardAction::Load(path));
+            self.keyboard_focus_requested = true;
+            return Ok(());
+        }
+        self.load_confirmed(path)
+    }
+    fn load_confirmed(&mut self, path: PathBuf) -> Result<(), String> {
         if let Some(old) = self.loading.take() {
             self.engine().cancel(old);
         }
@@ -466,7 +534,6 @@ impl State {
             self.tab = Tab::Result;
         }
         self.rows[index].seen = true;
-        self.message = None;
     }
     fn clear_finished(&mut self) {
         // Keep the latest deliverable reachable after its history row is removed.
@@ -494,6 +561,7 @@ impl State {
         }
         let (tx, rx) = mpsc::channel();
         let name = filename(&path);
+        let copied_path = path.clone();
         match std::thread::Builder::new()
             .name("daozai-image-copy".into())
             .spawn(move || {
@@ -501,14 +569,62 @@ impl State {
             }) {
             Ok(_) => {
                 self.copy_rx = Some(rx);
-                self.copy_name = Some(name.clone());
-                self.message = Some(crate::tr!("正在复制：{name}", "Copying: {name}";));
+                self.copy_path = Some(copied_path.clone());
+                self.set_copy_feedback(
+                    copied_path,
+                    crate::tr!("正在复制：{name}", "Copying: {name}";),
+                );
             }
             Err(error) => {
-                self.message = Some(format!(
-                    "{}：{error}",
-                    crate::tr!("无法启动复制", "Could not start copying")
-                ))
+                self.set_copy_feedback(
+                    copied_path,
+                    crate::tr!(
+                        "复制失败：{name} · {error}，请重试",
+                        "Copy failed: {name} · {error}; try again";
+                    ),
+                );
+            }
+        }
+    }
+    fn set_copy_feedback(&mut self, path: PathBuf, message: String) {
+        self.copy_feedback.retain(|(stored, _)| *stored != path);
+        self.copy_feedback.push((path, message));
+        if self.copy_feedback.len() > MAX_ROWS {
+            self.copy_feedback.remove(0);
+        }
+    }
+    pub(crate) fn copy_message(&self, path: &Path) -> Option<&str> {
+        self.copy_feedback
+            .iter()
+            .find_map(|(stored, message)| (stored == path).then_some(message.as_str()))
+    }
+    fn poll_copy(&mut self) {
+        let Some(rx) = &self.copy_rx else {
+            return;
+        };
+        let outcome = match rx.try_recv() {
+            Ok(result) => Some(result),
+            Err(mpsc::TryRecvError::Disconnected) => Some(Err(crate::tr!(
+                "复制未完成，请重试",
+                "Copy did not finish; try again"
+            )
+            .into())),
+            Err(mpsc::TryRecvError::Empty) => None,
+        };
+        if let Some(outcome) = outcome {
+            self.copy_rx = None;
+            if let Some(path) = self.copy_path.take() {
+                let name = filename(&path);
+                let message = match outcome {
+                    Ok(()) => {
+                        crate::tr!("已复制图片和文件：{name}", "Image and file copied: {name}";)
+                    }
+                    Err(error) => crate::tr!(
+                        "复制失败：{name} · {error}，请重试",
+                        "Copy failed: {name} · {error}; try again";
+                    ),
+                };
+                self.set_copy_feedback(path, message);
             }
         }
     }
@@ -580,6 +696,7 @@ impl App {
                             Some(texture(ctx, "image-source-preview", &source.preview));
                         state.source = Some(source);
                         state.redactions.clear();
+                        state.undo.clear();
                         state.reset_view();
                         state.loading = None;
                         state.engine.as_ref().unwrap().forget(id);
@@ -635,27 +752,7 @@ impl App {
                 }
             }
         }
-        if let Some(rx) = &state.copy_rx {
-            let outcome = match rx.try_recv() {
-                Ok(result) => Some(result),
-                Err(mpsc::TryRecvError::Disconnected) => Some(Err(crate::tr!(
-                    "复制未完成，请重试",
-                    "Copy did not finish; try again"
-                )
-                .into())),
-                Err(mpsc::TryRecvError::Empty) => None,
-            };
-            if let Some(outcome) = outcome {
-                state.copy_rx = None;
-                let name = state.copy_name.take().unwrap_or_default();
-                state.message = Some(match outcome {
-                    Ok(()) => {
-                        crate::tr!("已复制图片和文件：{name}", "Image and file copied: {name}";)
-                    }
-                    Err(error) => format!("{name}：{error}"),
-                });
-            }
-        }
+        state.poll_copy();
     }
 
     pub(crate) fn draw_image_task_badge(&mut self, c: &Card, x: f32, y: f32, vertical: bool) {
@@ -695,9 +792,9 @@ impl App {
             26.0,
             "image-task-badge",
         )
-        .on_hover_text(crate::tr!(
-            "查看后台任务与处理结果",
-            "View background jobs and results"
+        .on_hover_text(format!(
+            "{}\n{label}",
+            crate::tr!("查看后台任务与处理结果", "View background jobs and results")
         ))
         .clicked()
         {
@@ -728,8 +825,9 @@ impl App {
             self.image_tools.keyboard_focus_requested = false;
             cmds.push(Cmd::Focus);
         }
-        self.controls.editing =
-            self.image_tools.keyboard_active || self.image_tools.drag_start.is_some();
+        self.controls.editing = self.image_tools.keyboard_active
+            || self.image_tools.drag_start.is_some()
+            || self.image_tools.discard.is_some();
         let text_focused =
             c.ui.ctx()
                 .memory(|memory| memory.focused())
@@ -747,13 +845,15 @@ impl App {
             && !self.settings_open
             && self.task_dialog.is_none()
             && self.calendar.draft.is_none()
+            && self.image_tools.discard.is_none()
             && self.image_tools.drag_start.is_none();
         if shortcuts_allowed {
             if self.image_tools.tab == Tab::Editor
+                && self.image_tools.loading.is_none()
                 && c.ui
                     .input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::Z))
             {
-                self.image_tools.redactions.pop();
+                self.image_tools.undo_redactions();
             }
             if matches!(self.image_tools.tab, Tab::Editor | Tab::Export)
                 && self.image_tools.source.is_some()
@@ -766,6 +866,23 @@ impl App {
                 }
             }
         }
+        if self.image_tools.discard.is_some() {
+            self.draw_image_discard_confirmation(c);
+            return;
+        }
+        let task_count = self.image_tools.rows.len();
+        let task_label = if task_count == 0 {
+            crate::tr!("任务", "Jobs").to_owned()
+        } else {
+            crate::tr!("任务 {task_count}", "Jobs {task_count}";)
+        };
+        let result_label = if self.image_tools.rows.iter().any(|row| {
+            !row.seen && matches!(row.status, TaskStatus::Success(TaskResult::Processed(_)))
+        }) {
+            crate::tr!("结果·新", "Result · new")
+        } else {
+            crate::tr!("结果", "Result")
+        };
         for (x, width, tab, label, id) in [
             (
                 43.0,
@@ -785,19 +902,20 @@ impl App {
                 217.0,
                 72.0,
                 Tab::Tasks,
-                crate::tr!("任务", "Jobs"),
+                task_label.as_str(),
                 "image-tab-tasks",
             ),
-            (
-                297.0,
-                79.0,
-                Tab::Result,
-                crate::tr!("结果", "Result"),
-                "image-tab-result",
-            ),
+            (297.0, 79.0, Tab::Result, result_label, "image-tab-result"),
         ] {
-            if button(c, x, 40.0, width, label, id, true) {
-                self.image_tools.message = None;
+            if button(
+                c,
+                x,
+                40.0,
+                width,
+                &c.fit(label, 11.0, W::Semibold, width - 12.0),
+                id,
+                true,
+            ) {
                 self.image_tools.cancel_drag();
                 if tab == Tab::Result && self.image_tools.result.is_none() {
                     self.image_tools.select_latest_result();
@@ -822,8 +940,76 @@ impl App {
         match self.image_tools.tab {
             Tab::Editor => self.draw_image_editor(c, cmds),
             Tab::Export => self.draw_image_export(c),
-            Tab::Tasks => self.draw_image_jobs(c),
+            Tab::Tasks => self.draw_image_jobs(c, cmds),
             Tab::Result => self.draw_image_result(c, cmds),
+        }
+    }
+
+    fn draw_image_discard_confirmation(&mut self, c: &Card) {
+        let replacing = matches!(self.image_tools.discard, Some(DiscardAction::Load(_)));
+        c.text(
+            43.0,
+            101.0,
+            crate::tr!("保留当前打码？", "Keep current redactions?"),
+            14.0,
+            W::Semibold,
+            theme::WHITE,
+            H::Left,
+        );
+        note(
+            c,
+            132.0,
+            crate::tr!(
+                "继续将丢弃当前图片上的打码。",
+                "Continuing discards this image's redactions."
+            ),
+            theme::GRAY,
+        );
+        note(
+            c,
+            151.0,
+            crate::tr!(
+                "已提交的任务和原文件不受影响。",
+                "Submitted jobs and the original file are kept."
+            ),
+            theme::GRAY,
+        );
+        let cancel = button(
+            c,
+            43.0,
+            179.0,
+            162.0,
+            crate::tr!("继续编辑", "Keep editing"),
+            "image-discard-cancel",
+            true,
+        );
+        let confirm_label = if replacing {
+            crate::tr!("丢弃并导入", "Discard and import")
+        } else {
+            crate::tr!("丢弃并关闭", "Discard and close")
+        };
+        let confirm = button(
+            c,
+            214.0,
+            179.0,
+            162.0,
+            &c.fit(confirm_label, 11.0, W::Semibold, 150.0),
+            "image-discard-confirm",
+            true,
+        );
+        let escape = c.live && self.image_tools.handle_discard_escape(c.ui.ctx());
+        if cancel || escape {
+            self.image_tools.discard = None;
+        } else if confirm {
+            match self.image_tools.discard.take() {
+                Some(DiscardAction::Close) => self.image_tools.close_image(),
+                Some(DiscardAction::Load(path)) => {
+                    if let Err(error) = self.image_tools.load_confirmed(path) {
+                        self.image_tools.message = Some(error);
+                    }
+                }
+                None => {}
+            }
         }
     }
 
@@ -957,6 +1143,7 @@ impl App {
                             pixel_redaction(selection, image_rect, source.width, source.height)
                         {
                             if state.redactions.len() < 256 {
+                                state.remember_redactions();
                                 state.redactions.push(redaction);
                             } else {
                                 state.message = Some(
@@ -1036,22 +1223,33 @@ impl App {
                 width,
                 label,
                 id,
-                source.is_some() || state.loading.is_some(),
-            ) {
                 match id {
                     "image-undo" => {
-                        state.redactions.pop();
+                        source.is_some()
+                            && state.loading.is_none()
+                            && (!state.redactions.is_empty() || !state.undo.is_empty())
                     }
-                    "image-clear" => state.redactions.clear(),
+                    "image-clear" => {
+                        source.is_some() && state.loading.is_none() && !state.redactions.is_empty()
+                    }
+                    "image-fit" => source.is_some(),
+                    _ => source.is_some() || state.loading.is_some(),
+                },
+            ) {
+                match id {
+                    "image-undo" => state.undo_redactions(),
+                    "image-clear" => {
+                        state.remember_redactions();
+                        state.redactions.clear();
+                    }
                     "image-fit" => state.reset_view(),
                     _ => {
-                        if let Some(id) = state.loading.take() {
-                            state.engine().cancel(id);
+                        if state.redactions.is_empty() {
+                            state.close_image();
+                        } else {
+                            state.discard = Some(DiscardAction::Close);
+                            state.keyboard_focus_requested = true;
                         }
-                        state.source = None;
-                        state.source_texture = None;
-                        state.redactions.clear();
-                        state.reset_view();
                     }
                 }
             }
@@ -1214,7 +1412,7 @@ impl App {
         );
     }
 
-    fn draw_image_jobs(&mut self, c: &Card) {
+    fn draw_image_jobs(&mut self, c: &Card, cmds: &mut Vec<Cmd>) {
         let state = &mut self.image_tools;
         for (index, filter) in JobFilter::ALL.into_iter().enumerate() {
             let count = state
@@ -1369,6 +1567,28 @@ impl App {
                 },
                 theme::GRAY,
             );
+            if button(
+                c,
+                43.0,
+                178.0,
+                162.0,
+                crate::tr!("返回编辑", "Back to editor"),
+                "image-jobs-editor",
+                true,
+            ) {
+                state.tab = Tab::Editor;
+            }
+            if button(
+                c,
+                214.0,
+                178.0,
+                162.0,
+                crate::tr!("导入图片", "Import image"),
+                "image-jobs-import",
+                true,
+            ) {
+                cmds.push(Cmd::ChooseImage);
+            }
         }
         if let Some(index) = action {
             let id = state.rows[index].id;
@@ -1477,13 +1697,35 @@ impl App {
                 ),
                 theme::GRAY,
             );
+            if button(
+                c,
+                43.0,
+                178.0,
+                162.0,
+                crate::tr!("返回编辑", "Back to editor"),
+                "image-result-editor",
+                true,
+            ) {
+                state.tab = Tab::Editor;
+            }
+            if button(
+                c,
+                214.0,
+                178.0,
+                162.0,
+                crate::tr!("导入图片", "Import image"),
+                "image-result-import",
+                true,
+            ) {
+                cmds.push(Cmd::ChooseImage);
+            }
             note(
                 c,
                 336.0,
-                crate::tr!(
+                state.message.as_deref().unwrap_or(crate::tr!(
                     "先导入图片，选择预设后开始处理",
                     "Import an image, choose a preset, then process"
-                ),
+                )),
                 theme::GRAY,
             );
             return;
@@ -1597,10 +1839,13 @@ impl App {
         note(
             c,
             336.0,
-            state.message.as_deref().unwrap_or(crate::tr!(
-                "这是实际编码结果预览，原文件保留",
-                "Preview of the encoded result; original file kept"
-            )),
+            state
+                .copy_message(&output.path)
+                .or(state.message.as_deref())
+                .unwrap_or(crate::tr!(
+                    "这是实际编码结果预览，原文件保留",
+                    "Preview of the encoded result; original file kept"
+                )),
             theme::GRAY,
         );
     }
@@ -1640,6 +1885,264 @@ pub(crate) fn pixel_redaction(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_tools_undo_shortcut_waits_for_the_pending_image_load() {
+        let _guard = crate::ui_tests::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        std::env::set_var(
+            "DAOZAI_DATA_DIR",
+            std::env::temp_dir().join(format!("daozai-pending-undo-{}", std::process::id())),
+        );
+        let ctx = egui::Context::default();
+        let mut app = App::new(
+            &ctx,
+            crate::app::Options {
+                fetch_lyrics: false,
+                pet_idle: 1e9,
+            },
+        );
+        app.control_center_open = true;
+        app.controls.show(View::Images);
+        let masks = vec![Redaction {
+            x: 1,
+            y: 1,
+            width: 8,
+            height: 8,
+        }];
+        app.image_tools.undo.push(masks.clone());
+        app.image_tools.keyboard_active = true;
+        app.image_tools.loading = Some(99);
+        // Draw a pending state directly so the worker cannot finish between
+        // injecting Ctrl+Z and checking whether the editor accepts it.
+        let frame = |app: &mut App| {
+            let bounds = Rect::from_min_size(Pos2::ZERO, Vec2::new(420.0, HEIGHT));
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(bounds),
+                    focused: true,
+                    events: vec![egui::Event::Key {
+                        key: egui::Key::Z,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::CTRL,
+                    }],
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        app.draw_image_tools(&Card::new(ui, Pos2::ZERO, bounds), &mut Vec::new());
+                    });
+                },
+            );
+        };
+        frame(&mut app);
+        assert!(app.image_tools.redactions.is_empty());
+        assert_eq!(app.image_tools.undo, vec![masks.clone()]);
+        app.image_tools.loading = None;
+        frame(&mut app);
+        assert_eq!(app.image_tools.redactions, masks);
+        assert!(app.image_tools.undo.is_empty());
+    }
+
+    #[test]
+    fn image_tools_copy_outcomes_survive_real_tab_actions_and_stay_with_the_output_path() {
+        let _guard = crate::ui_tests::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let directory = std::env::temp_dir().join(format!(
+            "daozai-copy-feedback-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::env::set_var("DAOZAI_DATA_DIR", &directory);
+        let ctx = egui::Context::default();
+        let mut app = App::new(
+            &ctx,
+            crate::app::Options {
+                fetch_lyrics: false,
+                pet_idle: 1e9,
+            },
+        );
+        app.settings.pet = false;
+        app.control_center_open = true;
+        app.controls.show(View::Images);
+        for (id, folder) in [(1, "first"), (2, "second")] {
+            let path = directory.join(folder).join("same.png");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let pixels = image::RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255]));
+            pixels.save(&path).unwrap();
+            app.image_tools.rows.push(Row {
+                id,
+                name: "same.png".into(),
+                summary: "PNG".into(),
+                status: TaskStatus::Success(TaskResult::Processed(OutputImage {
+                    path,
+                    width: 2,
+                    height: 2,
+                    format: OutputFormat::Png,
+                    size: 16,
+                    preview: Arc::new(pixels),
+                })),
+                seen: true,
+                cancel_requested: false,
+            });
+        }
+        let frame = |app: &mut App, events: Vec<egui::Event>| {
+            let bounds = Rect::from_min_size(Pos2::ZERO, Vec2::new(420.0, HEIGHT));
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(bounds),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    app.poll_image_tasks(ctx);
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let card = Card::new(ui, Pos2::ZERO, bounds);
+                        app.draw_image_tools(&card, &mut Vec::new());
+                    });
+                },
+            )
+        };
+        let click = |app: &mut App, id: &str| {
+            let point = ctx
+                .read_response(egui::Id::new(("card", true, id)))
+                .unwrap()
+                .rect
+                .center();
+            frame(app, vec![egui::Event::PointerMoved(point)]);
+            for pressed in [true, false] {
+                frame(
+                    app,
+                    vec![egui::Event::PointerButton {
+                        pos: point,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    }],
+                );
+            }
+        };
+        let first = directory.join("first/same.png");
+        let second = directory.join("second/same.png");
+        for outcome in [Ok(()), Err("injected clipboard failure".to_owned())] {
+            app.image_tools.select_result(0);
+            frame(&mut app, vec![]);
+            click(&mut app, "image-result-copy");
+            assert_eq!(app.image_tools.copy_path.as_deref(), Some(first.as_path()));
+            // Keep production's asynchronous channel path; only replace its native result.
+            let (tx, rx) = mpsc::channel();
+            app.image_tools.copy_rx = Some(rx);
+            click(&mut app, "image-tab-tasks");
+            tx.send(outcome.clone()).unwrap();
+            frame(&mut app, vec![]);
+            click(&mut app, "image-tab-result");
+            click(&mut app, "image-tab-result");
+            let expected = app.image_tools.copy_message(&first).unwrap().to_owned();
+            assert_eq!(
+                expected.contains("injected clipboard failure"),
+                outcome.is_err()
+            );
+            assert_eq!(
+                expected.starts_with(crate::tr!("已复制图片和文件", "Image and file copied")),
+                outcome.is_ok()
+            );
+            let shown = frame(&mut app, vec![]);
+            let prefix = if outcome.is_ok() {
+                crate::tr!("已复制图片和文件", "Image and file copied")
+            } else {
+                crate::tr!("复制失败", "Copy failed")
+            };
+            assert!(shown.shapes.iter().any(|shape| matches!(&shape.shape,
+                egui::Shape::Text(text) if text.galley.text().starts_with(prefix) && text.galley.text().contains("same.png"))));
+            click(&mut app, "image-tab-tasks");
+            let point = ctx
+                .read_response(egui::Id::new(("card", true, ("image-job-action", 2u64))))
+                .unwrap()
+                .rect
+                .center();
+            for pressed in [true, false] {
+                frame(
+                    &mut app,
+                    vec![egui::Event::PointerButton {
+                        pos: point,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    }],
+                );
+            }
+            let shown = frame(&mut app, vec![]);
+            assert_eq!(app.image_tools.result.as_ref().unwrap().1.path, second);
+            assert!(app.image_tools.copy_message(&second).is_none());
+            assert!(!shown.shapes.iter().any(|shape| matches!(&shape.shape,
+                egui::Shape::Text(text) if text.galley.text().starts_with(crate::tr!("已复制", "Image and file copied"))
+                    || text.galley.text().contains("injected clipboard failure"))));
+        }
+    }
+
+    #[test]
+    fn image_tools_terminal_badges_distinguish_failed_cancelled_and_successful_jobs() {
+        let _guard = crate::ui_tests::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut state = State::default();
+        state.rows.push(Row {
+            id: 1,
+            name: "failed".into(),
+            summary: String::new(),
+            status: TaskStatus::Failed("error".into()),
+            seen: false,
+            cancel_requested: false,
+        });
+        assert!(state
+            .badge()
+            .unwrap()
+            .starts_with(crate::tr!("失败", "Failed")));
+        state.rows[0].status = TaskStatus::Cancelled;
+        assert!(state
+            .badge()
+            .unwrap()
+            .starts_with(crate::tr!("取消", "Cancelled")));
+        state.rows.push(Row {
+            id: 2,
+            name: "failed".into(),
+            summary: String::new(),
+            status: TaskStatus::Failed("error".into()),
+            seen: false,
+            cancel_requested: false,
+        });
+        let mixed = state.badge().unwrap();
+        assert!(mixed.starts_with(crate::tr!("失败", "Failed")));
+        assert!(mixed.contains(crate::tr!("取消", "Cancelled")));
+        state.rows.push(Row {
+            id: 3,
+            name: "done".into(),
+            summary: String::new(),
+            status: TaskStatus::Success(TaskResult::Processed(OutputImage {
+                path: PathBuf::from("done.png"),
+                width: 1,
+                height: 1,
+                format: OutputFormat::Png,
+                size: 4,
+                preview: Arc::new(image::RgbaImage::new(1, 1)),
+            })),
+            seen: false,
+            cancel_requested: false,
+        });
+        assert!(state.badge().unwrap().contains(crate::tr!("结果", "Done")));
+        for row in &mut state.rows {
+            row.seen = true;
+        }
+        assert!(state.badge().is_none());
+    }
 
     #[test]
     fn image_tools_latest_success_survives_history_eviction_and_old_selection() {

@@ -2785,6 +2785,9 @@ impl App {
         }
         #[cfg(feature="sdk-js")]
         self.handle_plugin_keyboard(&ctx, env, plugin_notice_detail);
+        if self.control_center_open && self.controls.view == crate::system_controls::View::Images {
+            self.image_tools.handle_discard_escape(&ctx);
+        }
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.is_editing() {
             if self.calendar.draft.as_mut().is_none_or(|draft|draft.picker.take().is_none()) {
                 self.cancel_edit();

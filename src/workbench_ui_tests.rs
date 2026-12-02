@@ -31,6 +31,8 @@ fn open_workbench(h: &mut H) {
 fn workbench_image_and_task_routes_return_without_changing_original_navigation() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let mut h = H::new();
+    h.volume = Some((64, false));
+    h.app.volume_ui = Some((64, false));
     h.app.settings.page_order.rotate_left(3);
     h.app.show_page(WEATHER_PAGE);
     let page_order = h.app.settings.page_order;
@@ -143,6 +145,84 @@ fn workbench_capture_buttons_dispatch_existing_commands_and_keep_tool_preference
 }
 
 #[test]
+fn workbench_volume_uses_system_audio_without_leaving_the_workbench() {
+    use eframe::egui::{Event, PointerButton};
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let mut h = H::new();
+    h.volume = Some((40, false));
+    h.app.volume_ui = Some((40, false));
+    h.app.show_page(WEATHER_PAGE);
+    open_workbench(&mut h);
+
+    h.cmds.clear();
+    click_control(&mut h, "control-center-mute");
+    assert!(h.cmds.contains(&Cmd::ToggleMute));
+    assert_eq!(h.app.volume_ui, Some((40, true)));
+    assert_eq!(h.app.controls.view, View::Workbench);
+
+    let track = h
+        .ctx
+        .read_response(Id::new(("card-drag", true, "control-center-volume")))
+        .expect("workbench must expose the system volume slider")
+        .interact_rect;
+    let start = track.center();
+    let end = egui::pos2(track.left() + track.width() * 0.8, track.center().y);
+    h.cursor = Some(start);
+    h.frame(vec![
+        Event::PointerMoved(start),
+        Event::PointerButton {
+            pos: start,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        },
+    ]);
+    h.cursor = Some(end);
+    h.frame(vec![Event::PointerMoved(end)]);
+    h.frame(vec![Event::PointerButton {
+        pos: end,
+        button: PointerButton::Primary,
+        pressed: false,
+        modifiers: Default::default(),
+    }]);
+    assert_eq!(h.app.volume_ui, Some((80, false)));
+    assert!(h.cmds.contains(&Cmd::SetVolume(80)));
+    assert_eq!(h.app.controls.view, View::Workbench);
+
+    h.cmds.clear();
+    h.wheel(120.0);
+    assert!(h.cmds.contains(&Cmd::SetVolume(84)));
+    assert_eq!(h.app.volume_ui, Some((84, false)));
+    assert_eq!(h.app.controls.view, View::Workbench);
+    assert_eq!(h.app.page(), WEATHER_PAGE);
+    assert!(h.app.control_center_open);
+    assert!(!h
+        .cmds
+        .iter()
+        .any(|command| matches!(command, Cmd::MusicVolume(..) | Cmd::Media(..))));
+
+    h.volume = None;
+    h.frame(vec![]);
+    assert!(h.shapes.iter().any(|shape| matches!(&shape.shape,
+        egui::Shape::Text(text) if text.galley.text() == "未检测到可用音频设备"
+    )));
+    h.cmds.clear();
+    h.click(H::local(58.0, 251.0));
+    h.click(end);
+    h.wheel(120.0);
+    assert!(!h
+        .cmds
+        .iter()
+        .any(|command| matches!(command, Cmd::ToggleMute | Cmd::SetVolume(_))));
+    assert_eq!(h.app.controls.view, View::Workbench);
+
+    click_control(&mut h, "workbench-system-controls");
+    assert_eq!(h.app.controls.view, View::Home);
+    click_control(&mut h, "control-center-wifi");
+    assert_eq!(h.app.controls.view, View::Wifi);
+}
+
+#[test]
 fn workbench_shortcuts_respect_module_switches_and_return_source() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     for (id, target) in [
@@ -190,6 +270,8 @@ fn workbench_primary_controls_remain_visible_in_light_and_dark_skins_on_all_dock
             h.app.settings.skin = skin;
             h.app.settings.dock = dock;
             h.app.settings.pet = false;
+            h.volume = Some((64, false));
+            h.app.volume_ui = Some((64, false));
             h.app.show_workbench();
             for _ in 0..90 {
                 super::frame_control_draw(&mut h, None, vec![]);
@@ -211,6 +293,27 @@ fn workbench_primary_controls_remain_visible_in_light_and_dark_skins_on_all_dock
                     .unwrap_or_else(|| panic!("{skin:?}/{dock:?}/{id} missing"));
                 assert!(
                     response.interact_rect.width() > 40.0 && response.interact_rect.height() > 30.0,
+                    "{skin:?}/{dock:?}/{id} clipped: {:?}",
+                    response.interact_rect
+                );
+                assert!(
+                    response
+                        .interact_rect
+                        .contains_rect(response.rect.shrink(1.0)),
+                    "{skin:?}/{dock:?}/{id} must be fully actionable"
+                );
+            }
+            for (kind, id, min_width) in [
+                ("card", "control-center-mute", 20.0),
+                ("card-drag", "control-center-volume", 120.0),
+            ] {
+                let response = h
+                    .ctx
+                    .read_response(Id::new((kind, true, id)))
+                    .unwrap_or_else(|| panic!("{skin:?}/{dock:?}/{id} missing"));
+                assert!(
+                    response.interact_rect.width() > min_width
+                        && response.interact_rect.height() > 20.0,
                     "{skin:?}/{dock:?}/{id} clipped: {:?}",
                     response.interact_rect
                 );

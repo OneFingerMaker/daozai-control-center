@@ -37,11 +37,11 @@ fn surface(c: &Card, bounds: [f32; 4], id: &str, primary: bool) -> egui::Respons
 }
 
 impl App {
-    pub(crate) fn draw_workbench(&mut self, c: &Card, _env: &Env, cmds: &mut Vec<Cmd>) {
-        let image = surface(c, [43.0, 42.0, 333.0, 70.0], "workbench-images", true);
+    pub(crate) fn draw_workbench(&mut self, c: &Card, env: &Env, cmds: &mut Vec<Cmd>) {
+        let image = surface(c, [43.0, 42.0, 333.0, 54.0], "workbench-images", true);
         c.text(
             57.0,
-            66.0,
+            64.0,
             crate::tr!("图片处理", "Image tools"),
             16.0,
             W::Bold,
@@ -50,7 +50,7 @@ impl App {
         );
         c.text(
             57.0,
-            90.0,
+            84.0,
             &c.fit(
                 crate::tr!(
                     "打码、压缩、PNG / JPEG / WebP 转换",
@@ -66,7 +66,7 @@ impl App {
             H::Left,
         );
         let (hover, press) = c.hover_t(&image);
-        paint::chevron(c, 354.0, 77.0, 1.0, hover, press);
+        paint::chevron(c, 354.0, 69.0, 1.0, hover, press);
         if c.live && image.clicked() {
             self.show_image_tools();
             return;
@@ -76,13 +76,13 @@ impl App {
         if has_result {
             let result = surface(
                 c,
-                [43.0, 118.0, 333.0, 24.0],
+                [43.0, 102.0, 333.0, 22.0],
                 "workbench-latest-result",
                 false,
             );
             c.centered_text(
                 56.0,
-                130.0,
+                113.0,
                 crate::tr!("查看最新结果", "View latest result"),
                 10.5,
                 W::Semibold,
@@ -91,7 +91,7 @@ impl App {
             );
             c.centered_text(
                 363.0,
-                130.0,
+                113.0,
                 crate::tr!("预览与复制", "Preview and copy"),
                 10.0,
                 W::Regular,
@@ -105,7 +105,7 @@ impl App {
         } else {
             c.centered_text(
                 43.0,
-                130.0,
+                113.0,
                 &c.fit(
                     crate::tr!(
                         "打开图片处理，导入或拖入一张图片开始",
@@ -142,10 +142,10 @@ impl App {
                 &self.settings.recording_tool
             };
             let summary = tool.summary(kind);
-            let capture = surface(c, [x, 150.0, 162.0, 46.0], id, false).on_hover_text(&summary);
+            let capture = surface(c, [x, 130.0, 162.0, 36.0], id, false).on_hover_text(&summary);
             c.text(
                 x + 12.0,
-                170.0,
+                144.0,
                 label,
                 12.0,
                 W::Semibold,
@@ -154,7 +154,7 @@ impl App {
             );
             c.text(
                 x + 12.0,
-                187.0,
+                159.0,
                 &c.fit(&summary, 10.0, W::Regular, 138.0),
                 10.0,
                 W::Regular,
@@ -169,13 +169,13 @@ impl App {
 
         let system = surface(
             c,
-            [43.0, 204.0, 162.0, 52.0],
+            [43.0, 172.0, 162.0, 44.0],
             "workbench-system-controls",
             false,
         );
         c.text(
             55.0,
-            225.0,
+            189.0,
             crate::tr!("系统控制", "System controls"),
             12.0,
             W::Semibold,
@@ -184,7 +184,7 @@ impl App {
         );
         c.text(
             55.0,
-            245.0,
+            207.0,
             crate::tr!("音量、亮度、Wi-Fi", "Volume, brightness, Wi-Fi"),
             10.0,
             W::Regular,
@@ -214,11 +214,11 @@ impl App {
                 }
             })
         };
-        let tasks = surface(c, [214.0, 204.0, 162.0, 52.0], "workbench-tasks", false)
+        let tasks = surface(c, [214.0, 172.0, 162.0, 44.0], "workbench-tasks", false)
             .on_hover_text(&task_status);
         c.text(
             226.0,
-            225.0,
+            189.0,
             crate::tr!("任务中心", "Task center"),
             12.0,
             W::Semibold,
@@ -228,7 +228,7 @@ impl App {
         if !self.image_tools.rows.is_empty() {
             c.text(
                 364.0,
-                225.0,
+                189.0,
                 &self.image_tools.rows.len().to_string(),
                 11.0,
                 W::Semibold,
@@ -238,7 +238,7 @@ impl App {
         }
         c.text(
             226.0,
-            245.0,
+            207.0,
             &c.fit(&task_status, 10.0, W::Regular, 138.0),
             10.0,
             W::Regular,
@@ -250,9 +250,11 @@ impl App {
             return;
         }
 
+        self.draw_control_volume(c, env, cmds, 172.0);
+
         c.text(
             43.0,
-            275.0,
+            281.0,
             crate::tr!("快速跳转", "Quick access"),
             10.5,
             W::Regular,
@@ -285,10 +287,10 @@ impl App {
         for (index, (page, label, id)) in shortcuts.into_iter().enumerate() {
             let enabled = page.is_some_and(|page| self.module_on(page));
             let x = 43.0 + index as f32 * 85.25;
-            let shortcut = surface(c, [x, 282.0, 77.25, 42.0], id, false).on_hover_text(label);
+            let shortcut = surface(c, [x, 290.0, 77.25, 34.0], id, false).on_hover_text(label);
             c.centered_text(
                 x + 38.625,
-                if enabled { 303.0 } else { 297.0 },
+                if enabled { 307.0 } else { 300.0 },
                 &c.fit(label, 10.5, W::Semibold, 65.25),
                 10.5,
                 W::Semibold,
@@ -298,7 +300,7 @@ impl App {
             if !enabled {
                 c.centered_text(
                     x + 38.625,
-                    313.0,
+                    315.0,
                     crate::tr!("未启用", "Not enabled"),
                     9.0,
                     W::Regular,

@@ -407,6 +407,108 @@ impl App {
         response.clicked()
     }
 
+    pub(crate) fn draw_control_volume(
+        &mut self,
+        c: &Card,
+        env: &Env,
+        cmds: &mut Vec<Cmd>,
+        offset_y: f32,
+    ) {
+        c.text(
+            43.0,
+            57.0 + offset_y,
+            crate::tr!("系统音量", "System volume"),
+            12.0,
+            W::Regular,
+            theme::GRAY,
+            H::Left,
+        );
+        if let Some((volume, muted)) = self.volume_ui.filter(|_| env.volume.is_some()) {
+            let volume = volume.min(100);
+            let mute = c
+                .hit(42.0, 64.0 + offset_y, 33.0, 30.0, "control-center-mute")
+                .on_hover_text(if muted {
+                    crate::tr!("取消静音", "Unmute")
+                } else {
+                    crate::tr!("静音", "Mute")
+                });
+            paint::speaker(
+                c,
+                58.0,
+                79.0 + offset_y,
+                muted,
+                if muted { theme::GRAY } else { theme::CYAN },
+            );
+            if c.live && mute.clicked() {
+                self.volume_ui = Some((volume, !muted));
+                self.volume_quiet_until = self.t + 0.9;
+                cmds.push(Cmd::ToggleMute);
+            }
+            let track = c.hit_drag(
+                TRACK_X, 65.0 + offset_y, TRACK_W, 28.0, "control-center-volume",
+            );
+            let requested = if c.live && (track.clicked() || track.dragged()) {
+                track.interact_pointer_pos().map(|p| {
+                    (((c.to_local(p).x - TRACK_X) / TRACK_W) * 100.0)
+                        .clamp(0.0, 100.0)
+                        .round() as u32
+                })
+            } else if track.hovered() && c.live {
+                let delta = c.ui.ctx().input(|i| i.raw_scroll_delta.y);
+                (delta.abs() > 0.5).then(|| {
+                    (volume as f32 + delta / 120.0 * 4.0)
+                        .clamp(0.0, 100.0)
+                        .round() as u32
+                })
+            } else {
+                None
+            };
+            if let Some(value) = requested.filter(|&value| value != volume || muted) {
+                self.volume_ui = Some((value, false));
+                self.volume_quiet_until = self.t + 0.9;
+                cmds.push(Cmd::SetVolume(value));
+            }
+            let (volume, muted) = self.volume_ui.unwrap();
+            c.fill(
+                TRACK_X,
+                76.0 + offset_y,
+                TRACK_W,
+                6.0,
+                3.0,
+                Color32::from_white_alpha(35),
+            );
+            if !muted && volume > 0 {
+                c.fill(
+                    TRACK_X,
+                    76.0 + offset_y,
+                    TRACK_W * volume as f32 / 100.0,
+                    6.0,
+                    3.0,
+                    theme::CYAN,
+                );
+            }
+            c.text(
+                376.0,
+                84.0 + offset_y,
+                &format!("{volume}%"),
+                13.0,
+                W::Bold,
+                theme::WHITE,
+                H::Right,
+            );
+        } else {
+            c.text(
+                43.0,
+                83.0 + offset_y,
+                crate::tr!("未检测到可用音频设备", "No audio output device detected"),
+                12.0,
+                W::Regular,
+                theme::GRAY,
+                H::Left,
+            );
+        }
+    }
+
     pub(crate) fn draw_control_center(&mut self, c: &Card, env: &Env, cmds: &mut Vec<Cmd>) {
         let view = self.controls.view;
         let title = match view {
@@ -483,97 +585,7 @@ impl App {
             self.controls.capture_message = None;
             return;
         }
-        c.text(
-            43.0,
-            57.0,
-            crate::tr!("系统音量", "System volume"),
-            12.0,
-            W::Regular,
-            theme::GRAY,
-            H::Left,
-        );
-        if let Some((volume, muted)) = self.volume_ui.filter(|_| env.volume.is_some()) {
-            let volume = volume.min(100);
-            let mute = c
-                .hit(42.0, 64.0, 33.0, 30.0, "control-center-mute")
-                .on_hover_text(if muted {
-                    crate::tr!("取消静音", "Unmute")
-                } else {
-                    crate::tr!("静音", "Mute")
-                });
-            paint::speaker(
-                c,
-                58.0,
-                79.0,
-                muted,
-                if muted { theme::GRAY } else { theme::CYAN },
-            );
-            if mute.clicked() {
-                self.volume_ui = Some((volume, !muted));
-                self.volume_quiet_until = self.t + 0.9;
-                cmds.push(Cmd::ToggleMute);
-            }
-            let track = c.hit_drag(TRACK_X, 65.0, TRACK_W, 28.0, "control-center-volume");
-            let requested = if track.clicked() || track.dragged() {
-                track.interact_pointer_pos().map(|p| {
-                    (((c.to_local(p).x - TRACK_X) / TRACK_W) * 100.0)
-                        .clamp(0.0, 100.0)
-                        .round() as u32
-                })
-            } else if track.hovered() && c.live {
-                let delta = c.ui.ctx().input(|i| i.raw_scroll_delta.y);
-                (delta.abs() > 0.5).then(|| {
-                    (volume as f32 + delta / 120.0 * 4.0)
-                        .clamp(0.0, 100.0)
-                        .round() as u32
-                })
-            } else {
-                None
-            };
-            if let Some(value) = requested.filter(|&value| value != volume || muted) {
-                self.volume_ui = Some((value, false));
-                self.volume_quiet_until = self.t + 0.9;
-                cmds.push(Cmd::SetVolume(value));
-            }
-            let (volume, muted) = self.volume_ui.unwrap();
-            c.fill(
-                TRACK_X,
-                76.0,
-                TRACK_W,
-                6.0,
-                3.0,
-                Color32::from_white_alpha(35),
-            );
-            if !muted && volume > 0 {
-                c.fill(
-                    TRACK_X,
-                    76.0,
-                    TRACK_W * volume as f32 / 100.0,
-                    6.0,
-                    3.0,
-                    theme::CYAN,
-                );
-            }
-            c.text(
-                376.0,
-                84.0,
-                &format!("{volume}%"),
-                13.0,
-                W::Bold,
-                theme::WHITE,
-                H::Right,
-            );
-        } else {
-            c.text(
-                43.0,
-                83.0,
-                crate::tr!("未检测到可用音频设备", "No audio output device detected"),
-                12.0,
-                W::Regular,
-                theme::GRAY,
-                H::Left,
-            );
-        }
+        self.draw_control_volume(c, env, cmds, 0.0);
 
         for (x, kind, title, id) in [
             (
