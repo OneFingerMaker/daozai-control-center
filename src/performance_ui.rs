@@ -561,7 +561,7 @@ impl App {
         if !visible || now.saturating_duration_since(*at) >= std::time::Duration::from_secs(3) { return None; }
         let chart = !self.open && matches!(self.settings.performance_bar, BarStyle::Pulse | BarStyle::Dashboard);
         let changing = now.saturating_duration_since(self.performance.received_at.unwrap_or(*at)) < std::time::Duration::from_millis(450);
-        (self.open || self.performance_on_bar() && (chart || changing)).then_some(std::time::Duration::from_secs_f64(1. / 60.))
+        (self.open || self.performance_on_bar() && (chart || changing)).then_some(self.frame_interval())
     }
     pub(crate) fn performance_bar_enabled(&self) -> bool {
         self.module_on(PERFORMANCE_PAGE) && self.settings.show_performance && !self.effective_minimal()

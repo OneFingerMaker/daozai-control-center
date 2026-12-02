@@ -19,7 +19,6 @@ use crate::theme::{self, size, W};
 use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
 use std::collections::HashMap;
 use std::path::PathBuf;
-#[cfg(feature="sdk-js")]
 use std::time::Duration;
 
 // ---------- 几何（逻辑点；原版 125% 截图 ÷ 1.25） ----------
@@ -1910,6 +1909,7 @@ impl App {
         self.show_control_center();
         self.say(message);
     }
+    pub fn frame_interval(&self) -> Duration { self.settings.frame_rate.interval(self.render_compat_running) }
     pub fn control_requests(&self)->Vec<crate::system_controls::Action> {
         if self.control_center_open && self.open {self.controls.requests()}else{Vec::new()}
     }
@@ -3194,8 +3194,8 @@ impl App {
         #[cfg(not(feature="sdk-js"))]
         let (pinned_repaint, pinned_animating, pinned_animation_ended) = (None,false,false);
         let animating=transitioning || ambient || performance_repaint.is_some() || canvas_animating || pinned_animating || pet_visible && self.pet.state!=PetState::Sleeping;
-        // 交互形变保持 60 帧，媒体 30 帧；小表情 20 帧，睡眠 10 帧，静态界面每秒核对提醒。
-        let repaint_after=std::time::Duration::from_secs_f64(if transitioning{1.0/60.0}else if ambient{1.0/30.0}else if pet_visible{if self.pet.state==PetState::Sleeping{0.1}else{0.05}}else{1.0})
+        // 动画与实时数据采用所选帧率；宠物保留自身节奏，静态界面每秒核对提醒。
+        let repaint_after=(if transitioning || ambient {self.frame_interval()} else {std::time::Duration::from_secs_f64(if pet_visible{if self.pet.state==PetState::Sleeping{0.1}else{0.05}}else{1.0})})
             .min(performance_repaint.unwrap_or(std::time::Duration::MAX))
             .min(canvas_repaint.unwrap_or(std::time::Duration::MAX))
             .min(pinned_repaint.unwrap_or(std::time::Duration::MAX));
@@ -3203,6 +3203,7 @@ impl App {
         let repaint_after=if pet_visible {
             repaint_after.min(self.pet.body_frame_delay().unwrap_or(std::time::Duration::MAX))
         } else { repaint_after };
+        let repaint_after = if env.screen_locked || env.fullscreen_hidden {Duration::from_secs(1)} else {repaint_after.max(self.frame_interval())};
         cmds.append(&mut self.pending);
         let next_hit=if side {self.side_hit_rect(win,self.progress(),self.page_height.pos).translate(offset)} else {orient(self.hit_rect(cx,top,self.progress()))};
         #[cfg(feature="sdk-js")]

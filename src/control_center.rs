@@ -95,6 +95,78 @@ fn capture_input(
 }
 
 impl App {
+    fn control_frame_rate(&mut self, c: &Card) {
+        line(
+            c,
+            57.0,
+            crate::tr!(
+                "动画与实时数据的目标帧率",
+                "Target frame rate for animations and live data"
+            ),
+            theme::GRAY,
+        );
+        for (i, rate) in crate::model::FrameRate::ALL.into_iter().enumerate() {
+            if button(
+                c,
+                43.0 + i as f32 * 113.0,
+                80.0,
+                107.0,
+                &format!(
+                    "{}{} {}",
+                    if self.settings.frame_rate == rate {
+                        "• "
+                    } else {
+                        ""
+                    },
+                    rate.fps(),
+                    crate::tr!("帧", "FPS")
+                ),
+                ("control-frame-rate", rate.fps()),
+                true,
+            ) {
+                self.settings.frame_rate = rate;
+                self.settings.save();
+                self.say(format!("{} {} {}", crate::tr!("已保存", "Saved"), rate.fps(), crate::tr!("帧", "FPS")));
+            }
+        }
+        line(
+            c,
+            145.0,
+            crate::tr!(
+                "选择后立即生效并自动保存",
+                "Applied immediately and saved automatically"
+            ),
+            theme::CYAN,
+        );
+        line(
+            c,
+            177.0,
+            crate::tr!(
+                "兼容渲染最高尝试 60 帧；120 帧按 60 帧运行",
+                "Compatibility rendering targets up to 60 FPS; 120 uses 60"
+            ),
+            theme::GRAY,
+        );
+        line(
+            c,
+            207.0,
+            crate::tr!(
+                "空闲、隐藏和数据过期时自动降低刷新",
+                "Idle, hidden and stale views reduce their refresh rate"
+            ),
+            theme::GRAY,
+        );
+        line(
+            c,
+            237.0,
+            crate::tr!(
+                "采样仍为每秒一次，实际帧率取决于硬件",
+                "Sampling stays once a second; actual FPS depends on hardware"
+            ),
+            theme::GRAY,
+        );
+    }
+
     fn control_capture_tools(&mut self, c: &Card, cmds: &mut Vec<Cmd>) {
         use crate::system_capture::Mode;
         self.controls.editing = false;
@@ -344,6 +416,7 @@ impl App {
             View::Memory => crate::tr!("内存清理", "Memory cleanup"),
             View::SystemMemory => crate::tr!("系统级清理", "System trim"),
             View::CaptureTools => crate::tr!("截图与录屏", "Capture tools"),
+            View::FrameRate => crate::tr!("帧率设置", "Frame rate"),
             View::Metrics => crate::tr!("性能曲线", "Performance charts"),
         };
         c.text(38.0, 25.0, title, 18.0, W::Bold, theme::WHITE, H::Left);
@@ -369,6 +442,7 @@ impl App {
                 View::Memory => self.control_memory(c, cmds),
                 View::SystemMemory => self.control_system_memory(c, cmds),
                 View::CaptureTools => self.control_capture_tools(c, cmds),
+                View::FrameRate => self.control_frame_rate(c),
                 View::Metrics => self.control_metrics(c),
                 _ => {}
             }
@@ -563,7 +637,7 @@ impl App {
             c,
             43.0,
             270.0,
-            333.0,
+            245.0,
             crate::tr!(
                 "性能曲线 · 自选显示",
                 "Performance charts · choose what to show"
@@ -572,6 +646,21 @@ impl App {
             true,
         ) {
             self.controls.show(View::Metrics);
+        }
+        if button(
+            c,
+            296.0,
+            270.0,
+            80.0,
+            &format!(
+                "{} {}",
+                crate::tr!("帧率", "FPS"),
+                self.settings.frame_rate.fps()
+            ),
+            "control-center-frame-rate",
+            true,
+        ) {
+            self.controls.show(View::FrameRate);
         }
         #[cfg(all(windows, feature = "sdk-material"))]
         let forced = self.material_capture_forced;

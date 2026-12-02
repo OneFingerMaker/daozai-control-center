@@ -21,6 +21,7 @@ pub enum View {
     Memory,
     SystemMemory,
     CaptureTools,
+    FrameRate,
     Metrics,
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -257,7 +258,7 @@ impl State {
             View::Displays => vec![0],
             View::Wifi => vec![1],
             View::Memory | View::SystemMemory => vec![2],
-            View::Metrics | View::CaptureTools => vec![],
+            View::Metrics | View::CaptureTools | View::FrameRate => vec![],
         };
         lanes
             .into_iter()

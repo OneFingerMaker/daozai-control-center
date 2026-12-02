@@ -255,7 +255,10 @@ fn control_center_capture_tools_save_independently_and_restore_windows_defaults(
     h.t += 60.0; // 模拟原生选择器停留一分钟；App 内的上一帧时间仍是旧值。
     h.app.capture_tool_file(Kind::Recording, Ok(None), h.t);
     h.frame(vec![]);
-    assert!(h.app.open, "returning from a long file dialog leaves time to save");
+    assert!(
+        h.app.open,
+        "returning from a long file dialog leaves time to save"
+    );
     assert_eq!(
         h.app.controls.capture_drafts[1].program,
         loaded.recording_tool.program
@@ -278,6 +281,73 @@ fn control_center_capture_tools_save_independently_and_restore_windows_defaults(
 }
 
 #[test]
+fn control_center_frame_rate_does_not_keep_hidden_animations_at_high_frequency() {
+    use std::time::Duration;
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    h.app.settings.pet = false;
+    h.app.settings.frame_rate = crate::model::FrameRate::Fps120;
+    h.app.pomo.running = true;
+    h.app.show_page(1);
+    h.frame(vec![]);
+    assert!(h.repaint_after <= Duration::from_secs_f64(1. / 120.));
+    h.fullscreen = true;
+    h.frame(vec![]);
+    assert!(h.repaint_after >= Duration::from_secs(1));
+    h.fullscreen = false;
+    h.screen_locked = true;
+    h.frame(vec![]);
+    assert!(h.repaint_after >= Duration::from_secs(1));
+}
+
+#[test]
+fn control_center_frame_rate_is_saved_and_applied_to_normal_and_compatibility_views() {
+    use crate::model::FrameRate;
+    use std::time::Instant;
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    devices(&mut h);
+    assert_eq!(
+        crate::model::Settings::load().frame_rate,
+        FrameRate::Fps60,
+        "legacy settings default to 60"
+    );
+    h.app.settings.control_graphs = 5;
+    h.app.settings.screenshot_tool.shortcut = "Ctrl+Alt+A".into();
+    h.app.show_control_center();
+    h.hover(H::local(150.0, 60.0), 1.0);
+    click_control(&mut h, "control-center-frame-rate");
+    h.frame(vec![]);
+    assert_eq!(h.app.controls.view, View::FrameRate);
+    for rate in FrameRate::ALL {
+        click_control(&mut h, ("control-frame-rate", rate.fps()));
+        assert_eq!(h.app.settings.frame_rate, rate);
+        let saved = crate::model::Settings::load();
+        assert_eq!(saved.frame_rate, rate);
+        assert_eq!(saved.control_graphs, 5);
+        assert_eq!(saved.screenshot_tool.shortcut, "Ctrl+Alt+A");
+        let now = Instant::now();
+        h.app.performance.history.clear();
+        h.app
+            .performance
+            .history
+            .push_back((now, crate::performance::Reading::default()));
+        for compatibility in [false, true] {
+            h.app.render_compat_running = compatibility;
+            assert_eq!(h.app.frame_interval(), rate.interval(compatibility));
+            assert_eq!(
+                h.app.performance_frame_delay(true, now),
+                Some(rate.interval(compatibility))
+            );
+            assert_eq!(h.app.performance_frame_delay(false, now), None);
+        }
+    }
+    h.app.render_compat_running = false;
+    click_control(&mut h, "control-center-back");
+    assert_eq!(h.app.controls.view, View::Home);
+}
+
+#[test]
 fn control_center_realtime_views_request_smooth_frames_and_stop_when_hidden() {
     use std::time::{Duration, Instant};
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -297,6 +367,20 @@ fn control_center_realtime_views_request_smooth_frames_and_stop_when_hidden() {
         },
     ));
     h.frame(vec![]);
+    for rate in crate::model::FrameRate::ALL {
+        for compatibility in [false, true] {
+            h.app.settings.frame_rate = rate;
+            h.app.render_compat_running = compatibility;
+            h.frame(vec![]);
+            assert_eq!(
+                h.repaint_after,
+                rate.interval(compatibility),
+                "{rate:?}, compatibility={compatibility}"
+            );
+        }
+    }
+    h.app.settings.frame_rate = crate::model::FrameRate::Fps60;
+    h.app.render_compat_running = false;
     assert!(
         h.repaint_after <= Duration::from_secs_f64(1.0 / 60.0),
         "charts cadence: {:?}",
@@ -410,6 +494,7 @@ fn control_center_new_controls_fit_all_docks_and_render_device_previews() {
             View::Memory,
             View::SystemMemory,
             View::CaptureTools,
+            View::FrameRate,
         ] {
             // 每页单独展开，避免累计预览超过四秒后按正常规则自动收起。
             h.app.show_control_center();
@@ -423,6 +508,7 @@ fn control_center_new_controls_fit_all_docks_and_render_device_previews() {
                     "control-center-memory",
                     "control-center-displays",
                     "control-center-exclude-capture",
+                    "control-center-frame-rate",
                 ],
                 View::Displays => &["control-displays-refresh", "control-center-brightness"],
                 View::Wifi => &[
@@ -442,6 +528,7 @@ fn control_center_new_controls_fit_all_docks_and_render_device_previews() {
                     "control-system-refresh",
                 ],
                 View::CaptureTools => &["capture-save"],
+                View::FrameRate => &[],
                 View::Metrics => &[],
             };
             for &id in ids {
@@ -463,6 +550,19 @@ fn control_center_new_controls_fit_all_docks_and_render_device_previews() {
                     r.interact_rect
                 );
             }
+            if view == View::FrameRate {
+                for rate in crate::model::FrameRate::ALL {
+                    let response = h
+                        .ctx
+                        .read_response(Id::new(("card", true, ("control-frame-rate", rate.fps()))))
+                        .unwrap();
+                    assert!(
+                        response.interact_rect.width() > 40.0
+                            && response.interact_rect.height() > 18.0,
+                        "{dock:?}/{rate:?} clipped"
+                    );
+                }
+            }
         }
     }
     if let Some(destination) = std::env::var_os("DAOZAI_CONTROL_PREVIEW_DIR") {
@@ -475,6 +575,7 @@ fn control_center_new_controls_fit_all_docks_and_render_device_previews() {
             ("memory", View::Memory),
             ("system-memory", View::SystemMemory),
             ("capture-tools", View::CaptureTools),
+            ("frame-rate", View::FrameRate),
         ] {
             let mut h = H::new();
             devices(&mut h);
