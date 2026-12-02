@@ -21,7 +21,12 @@ const MAX_DIMENSION: u32 = 16_384;
 const MAX_DECODE_ALLOC_BYTES: u64 = 128 * 1024 * 1024;
 const PREVIEW_EDGE: u32 = 640;
 const QUEUE_CAPACITY: usize = 8;
+// Loads are temporary editor work; they must not consume the processing history
+// shown by the UI. Each kind has its own bounded history.
 const HISTORY_CAPACITY: usize = 24;
+// The UI adds the accepted job before trimming its 24 rows and forgetting the
+// removed record. Keep that handoff from evicting an unseen terminal snapshot.
+const PROCESS_HISTORY_CAPACITY: usize = HISTORY_CAPACITY + 1;
 const MAX_REDACTIONS: usize = 256;
 static NEXT_TASK_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_FILE_ID: AtomicU64 = AtomicU64::new(1);
@@ -222,7 +227,25 @@ enum Work {
     Process(ProcessRequest),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TaskKind {
+    Load,
+    Process,
+}
+
+impl Work {
+    fn kind(&self) -> TaskKind {
+        match self {
+            Self::Load(_) => TaskKind::Load,
+            Self::Process(_) => TaskKind::Process,
+        }
+    }
+}
+
 struct Record {
+    // Successful processing releases its request, but still occupies its own
+    // history kind until the corresponding UI row is removed.
+    kind: TaskKind,
     request: Option<Work>,
     status: TaskStatus,
     cancel: Arc<AtomicBool>,
@@ -298,46 +321,60 @@ impl ImageTasks {
         let id = NEXT_TASK_ID.fetch_add(1, Ordering::Relaxed);
         let cancel = Arc::new(AtomicBool::new(false));
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        // History is bounded independently of the bounded work queue.
-        while state.records.len() >= HISTORY_CAPACITY {
-            let Some(index) = state.order.iter().position(|id| {
+        let kind = request.kind();
+        let history_capacity = match kind {
+            TaskKind::Load => HISTORY_CAPACITY,
+            TaskKind::Process => PROCESS_HISTORY_CAPACITY,
+        };
+        let evict = if state
+            .records
+            .values()
+            .filter(|record| record.kind == kind)
+            .count()
+            >= history_capacity
+        {
+            let Some(old_id) = state.order.iter().find(|id| {
                 state
                     .records
-                    .get(id)
-                    .is_some_and(|record| record.status.is_terminal())
+                    .get(*id)
+                    .is_some_and(|record| record.kind == kind && record.status.is_terminal())
             }) else {
                 return Err("图片任务过多，请等待当前任务完成".to_owned());
             };
-            if let Some(old_id) = state.order.remove(index) {
-                state.records.remove(&old_id);
-            }
+            Some(*old_id)
+        } else {
+            None
+        };
+        // Keep the lock through enqueue and registration: a worker can receive
+        // this job now, but cannot publish a stage until its record exists.
+        // Rejected submissions leave all previous retry requests untouched.
+        sender
+            .try_send(QueuedWork {
+                id,
+                request: request.clone(),
+                cancel: cancel.clone(),
+            })
+            .map_err(|error| match error {
+                mpsc::TrySendError::Full(_) => "图片处理队列已满，请稍后再试".to_owned(),
+                mpsc::TrySendError::Disconnected(_) => {
+                    "图片处理线程已停止，请重新打开图片工具".to_owned()
+                }
+            })?;
+        if let Some(old_id) = evict {
+            state.records.remove(&old_id);
+            state.order.retain(|id| *id != old_id);
         }
         state.records.insert(
             id,
             Record {
-                request: Some(request.clone()),
+                kind,
+                request: Some(request),
                 status: TaskStatus::Queued,
-                cancel: cancel.clone(),
+                cancel,
             },
         );
         state.order.push_back(id);
-        match sender.try_send(QueuedWork {
-            id,
-            request,
-            cancel,
-        }) {
-            Ok(()) => Ok(id),
-            Err(error) => {
-                state.records.remove(&id);
-                state.order.retain(|queued| *queued != id);
-                Err(match error {
-                    mpsc::TrySendError::Full(_) => "图片处理队列已满，请稍后再试".to_owned(),
-                    mpsc::TrySendError::Disconnected(_) => {
-                        "图片处理线程已停止，请重新打开图片工具".to_owned()
-                    }
-                })
-            }
-        }
+        Ok(id)
     }
 
     pub fn snapshot(&self, id: TaskId) -> Option<TaskSnapshot> {
@@ -1324,6 +1361,162 @@ mod tests {
         ));
         assert_eq!(fs::read(path).unwrap(), original);
         assert_eq!(fs::read_dir(blocked_output).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn image_tasks_loads_preserve_visible_process_history_and_retry_trim_handoff() {
+        let directory = TestDir::new();
+        let path = directory.join("source.png");
+        RgbaImage::new(2, 2).save(&path).unwrap();
+        let output_dir = directory.join("results");
+        fs::write(&output_dir, b"directory is blocked").unwrap();
+        let tasks = ImageTasks::with_output_dir(output_dir.clone());
+        let source = loaded_from(&tasks, &path);
+        let failed_id = tasks
+            .submit_process(request(source.clone(), OutputFormat::Png))
+            .unwrap();
+        assert!(matches!(wait_for(&tasks, failed_id), TaskStatus::Failed(_)));
+        fs::remove_file(&output_dir).unwrap();
+
+        let mut visible = vec![failed_id];
+        for _ in 1..HISTORY_CAPACITY {
+            let id = tasks
+                .submit_process(request(source.clone(), OutputFormat::Png))
+                .unwrap();
+            assert!(matches!(
+                wait_for(&tasks, id),
+                TaskStatus::Success(TaskResult::Processed(_))
+            ));
+            visible.push(id);
+        }
+        // Completed processing has released its request, so history separation
+        // must continue to use the persistent kind rather than that request.
+        {
+            let state = tasks.state.lock().unwrap();
+            assert!(visible[1..].iter().all(|id| {
+                let record = &state.records[id];
+                record.kind == TaskKind::Process && record.request.is_none()
+            }));
+        }
+        let load_id = tasks.submit_load(path).unwrap();
+        assert!(matches!(
+            wait_for(&tasks, load_id),
+            TaskStatus::Success(TaskResult::Loaded(_))
+        ));
+        assert!(visible.iter().all(|id| tasks.snapshot(*id).is_some()));
+        assert!(tasks.forget(load_id));
+
+        let retry_id = tasks.retry(failed_id).unwrap();
+        assert_ne!(retry_id, failed_id);
+        assert!(matches!(
+            wait_for(&tasks, retry_id),
+            TaskStatus::Success(TaskResult::Processed(_))
+        ));
+        // The frontend chooses which row to trim using its last polled states.
+        // Keep every snapshot through the 25th accepted submission so that
+        // forgetting a different known terminal row cannot strand an old row.
+        assert!(visible.iter().all(|id| tasks.snapshot(*id).is_some()));
+        assert_eq!(
+            tasks.state.lock().unwrap().records.len(),
+            PROCESS_HISTORY_CAPACITY
+        );
+        assert!(tasks.forget(visible[1]));
+        assert!(matches!(
+            tasks.snapshot(failed_id).unwrap().status,
+            TaskStatus::Failed(_)
+        ));
+        assert!(tasks.snapshot(retry_id).is_some());
+        assert_eq!(tasks.state.lock().unwrap().records.len(), HISTORY_CAPACITY);
+    }
+
+    #[test]
+    fn image_tasks_continuously_cancelled_load_history_remains_bounded() {
+        let directory = TestDir::new();
+        let state = Arc::new(Mutex::new(State::default()));
+        let (sender, receiver) = mpsc::sync_channel(QUEUE_CAPACITY);
+        let tasks = ImageTasks {
+            sender: Some(sender),
+            state,
+            startup_error: None,
+        };
+        let mut ids = Vec::new();
+        for _ in 0..HISTORY_CAPACITY * 3 {
+            let id = tasks.submit_load(directory.join("replaced.png")).unwrap();
+            // Hold the receiver here so cancellation always wins before work
+            // starts, then drain the skipped job as worker_loop would do.
+            assert!(tasks.cancel(id));
+            let queued = receiver.try_recv().unwrap();
+            assert_eq!(queued.id, id);
+            assert!(queued.cancel.load(Ordering::Acquire));
+            assert!(matches!(
+                tasks.snapshot(id).unwrap().status,
+                TaskStatus::Cancelled
+            ));
+            ids.push(id);
+            let state = tasks.state.lock().unwrap();
+            assert!(state.records.len() <= HISTORY_CAPACITY);
+            assert_eq!(state.order.len(), state.records.len());
+        }
+        assert!(tasks.snapshot(ids[0]).is_none());
+        assert!(ids[ids.len() - HISTORY_CAPACITY..]
+            .iter()
+            .all(|id| tasks.snapshot(*id).is_some()));
+        assert!(!tasks.has_pending());
+    }
+
+    #[test]
+    fn image_tasks_full_and_disconnected_submissions_preserve_retry_history() {
+        let directory = TestDir::new();
+        let path = directory.join("source.png");
+        RgbaImage::new(2, 2).save(&path).unwrap();
+        let output_dir = directory.join("results");
+        fs::write(&output_dir, b"directory is blocked").unwrap();
+        let state = Arc::new(Mutex::new(State::default()));
+        let (sender, receiver) = mpsc::sync_channel(QUEUE_CAPACITY);
+        let mut tasks = ImageTasks {
+            sender: Some(sender),
+            state: state.clone(),
+            startup_error: None,
+        };
+        let handle = std::thread::spawn(move || worker_loop(receiver, state, output_dir));
+        let source = loaded_from(&tasks, &path);
+        let mut failed = Vec::new();
+        for _ in 0..PROCESS_HISTORY_CAPACITY {
+            let id = tasks
+                .submit_process(request(source.clone(), OutputFormat::Png))
+                .unwrap();
+            assert!(matches!(wait_for(&tasks, id), TaskStatus::Failed(_)));
+            failed.push(id);
+        }
+        // Keep the real failed requests, then pause consumption on a fresh
+        // channel to exercise queue rejection without encoder timing races.
+        drop(tasks.sender.take());
+        handle.join().unwrap();
+        let (sender, receiver) = mpsc::sync_channel(QUEUE_CAPACITY);
+        tasks.sender = Some(sender);
+        for _ in 0..QUEUE_CAPACITY {
+            tasks
+                .submit_process(request(source.clone(), OutputFormat::Png))
+                .unwrap();
+        }
+        let retry_id = failed[QUEUE_CAPACITY];
+        let history = tasks.state.lock().unwrap().order.clone();
+        assert!(tasks.retry(retry_id).unwrap_err().contains("队列已满"));
+        assert_eq!(tasks.state.lock().unwrap().order, history);
+        assert!(history.iter().all(|id| tasks.snapshot(*id).is_some()));
+        assert!(matches!(
+            tasks.snapshot(retry_id).unwrap().status,
+            TaskStatus::Failed(_)
+        ));
+
+        drop(receiver);
+        assert!(tasks.retry(retry_id).unwrap_err().contains("线程已停止"));
+        assert_eq!(tasks.state.lock().unwrap().order, history);
+        assert!(history.iter().all(|id| tasks.snapshot(*id).is_some()));
+        assert!(matches!(
+            tasks.snapshot(retry_id).unwrap().status,
+            TaskStatus::Failed(_)
+        ));
     }
 
     #[test]

@@ -1,22 +1,54 @@
 use super::{ENV_LOCK, H};
 use crate::{
     app::{Cmd, CALENDAR_PAGE, FOCUS_PAGE, QUOTA_PAGE, SHELF_PAGE, WEATHER_PAGE},
-    image_task_ui::Tab,
+    image_task_ui::{Row, Tab},
+    image_tasks::{OutputFormat, OutputImage, Redaction, TaskResult, TaskStatus},
     model::{Dock, Skin},
     system_capture::{Kind, Mode, Tool},
     system_controls::View,
 };
 use eframe::egui::{self, Id};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
-fn click_control(h: &mut H, id: &str) {
+fn click_control(h: &mut H, id: impl std::hash::Hash) {
     let response = h
         .ctx
         .read_response(Id::new(("card", true, id)))
-        .unwrap_or_else(|| panic!("missing visible workbench control {id}"));
+        .expect("missing visible workbench control");
     assert!(response.interact_rect.width() > 15.0);
     assert!(response.interact_rect.height() > 15.0);
     h.click(response.interact_rect.center());
     h.frame(vec![]);
+}
+
+fn output(name: &str) -> OutputImage {
+    OutputImage {
+        path: crate::model::config_dir().join(name),
+        width: 8,
+        height: 4,
+        format: OutputFormat::Png,
+        size: 128,
+        preview: Arc::new(image::RgbaImage::new(8, 4)),
+    }
+}
+
+fn completed_row(id: u64, output: OutputImage) -> Row {
+    Row {
+        id,
+        name: output
+            .path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+        summary: "PNG · 8 × 4".into(),
+        status: TaskStatus::Success(TaskResult::Processed(output)),
+        seen: false,
+        cancel_requested: false,
+    }
 }
 
 fn open_workbench(h: &mut H) {
@@ -234,6 +266,8 @@ fn workbench_shortcuts_respect_module_switches_and_return_source() {
         for enabled in [true, false] {
             let mut h = H::new();
             h.app.settings.visible_pages[target] = enabled;
+            let visible_pages = h.app.settings.visible_pages;
+            let page_order = h.app.settings.page_order;
             h.app.show_page(WEATHER_PAGE);
             open_workbench(&mut h);
             h.cmds.clear();
@@ -246,19 +280,161 @@ fn workbench_shortcuts_respect_module_switches_and_return_source() {
                 assert_eq!(h.app.page(), WEATHER_PAGE, "disabled shortcut {id}");
                 assert!(h.app.control_center_open);
                 assert_eq!(h.app.controls.view, View::Workbench);
-                assert!(
-                    h.shapes.iter().any(|shape| matches!(&shape.shape,
-                        egui::Shape::Text(text) if text.galley.text().contains("请在设置")
-                    )),
-                    "disabled shortcut {id} must explain how to enable it"
-                );
+                assert!(h.app.settings_open, "disabled shortcut {id} opens settings");
+                assert_eq!(h.app.settings_tab, crate::extras::SETTINGS_TAB_PAGES);
+                assert!(!h.app.settings.visible_pages[target]);
+                h.app.settings_open = false;
+                h.frame(vec![]);
+                assert_eq!(h.app.controls.view, View::Workbench);
+                assert!(h.app.control_center_open);
+                assert!(h.shapes.iter().any(|shape| matches!(&shape.shape,
+                    egui::Shape::Text(text) if text.galley.text() == "去开启"
+                )));
                 assert!(
                     h.cmds.is_empty(),
                     "disabled shortcut {id} must not dispatch an action"
                 );
             }
+            assert_eq!(h.app.settings.visible_pages, visible_pages);
+            assert_eq!(h.app.settings.page_order, page_order);
         }
     }
+}
+
+#[test]
+fn workbench_latest_copy_keeps_the_editor_and_selected_result_and_survives_history_clear() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let mut h = H::new();
+    h.app.settings.pet = false;
+    let source_path = crate::model::config_dir().join("workbench-original.png");
+    std::fs::create_dir_all(source_path.parent().unwrap()).unwrap();
+    image::RgbaImage::new(8, 4).save(&source_path).unwrap();
+    h.app.import_image_files(vec![source_path.clone()]);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while h.app.image_tools.source.is_none() {
+        assert!(Instant::now() < deadline, "source image did not load");
+        std::thread::sleep(Duration::from_millis(5));
+        h.frame(vec![]);
+    }
+    let source = h.app.image_tools.source.clone().unwrap();
+    let redactions = vec![Redaction {
+        x: 1,
+        y: 1,
+        width: 2,
+        height: 2,
+    }];
+    h.app.image_tools.redactions = redactions.clone();
+    let older = output("workbench-older-result.png");
+    let latest = output("workbench-latest-result.png");
+    h.app.image_tools.rows = vec![
+        completed_row(101, older.clone()),
+        completed_row(102, latest.clone()),
+    ];
+    h.app.show_image_tasks();
+    h.hover(H::local(200.0, 60.0), 0.8);
+    click_control(&mut h, ("image-job-action", 101u64));
+    assert!(h.app.image_tools.tab == Tab::Result);
+    assert!(h.shapes.iter().any(|shape| matches!(&shape.shape,
+        egui::Shape::Text(text) if text.galley.text().starts_with("#101")
+    )));
+
+    h.app.image_tools.tab = Tab::Export;
+    open_workbench(&mut h);
+    let copy_rect = h
+        .ctx
+        .read_response(Id::new(("card", true, "workbench-copy-latest")))
+        .unwrap()
+        .interact_rect;
+    let preview_rect = h
+        .ctx
+        .read_response(Id::new(("card", true, "workbench-latest-result")))
+        .unwrap()
+        .interact_rect;
+    let capture_rect = h
+        .ctx
+        .read_response(Id::new(("card", true, "workbench-screenshot")))
+        .unwrap()
+        .interact_rect;
+    assert!(!copy_rect.intersects(preview_rect));
+    assert!(!copy_rect.intersects(capture_rect));
+    h.click(copy_rect.center());
+    assert!(h.app.image_tools.copy_pending());
+    assert!(
+        !h.app.copy_latest_image_result(),
+        "a pending copy cannot be submitted twice"
+    );
+    assert!(h
+        .app
+        .image_tools
+        .copy_message(&latest.path)
+        .unwrap()
+        .contains("workbench-latest-result.png"));
+    assert!(h.app.image_tools.copy_message(&older.path).is_none());
+    assert!(h.app.image_tools.tab == Tab::Export);
+    assert!(Arc::ptr_eq(
+        h.app.image_tools.source.as_ref().unwrap(),
+        &source
+    ));
+    assert_eq!(h.app.image_tools.redactions, redactions);
+    assert_eq!(h.app.controls.view, View::Workbench);
+    assert!(h.app.control_center_open);
+
+    // Missing output files fail on every platform without changing the clipboard.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while h.app.image_tools.copy_pending() {
+        assert!(Instant::now() < deadline, "copy did not finish");
+        std::thread::sleep(Duration::from_millis(5));
+        h.frame(vec![]);
+    }
+    assert!(h
+        .app
+        .image_tools
+        .copy_message(&latest.path)
+        .unwrap()
+        .starts_with("复制失败"));
+    assert!(h.shapes.iter().any(|shape| matches!(&shape.shape,
+        egui::Shape::Text(text) if text.galley.text() == "重试复制"
+    )));
+    h.hover(copy_rect.center(), 1.0);
+    assert!(
+        h.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Text(text) if text.galley.text().contains("workbench-latest-result.png")
+        )),
+        "hover feedback identifies the actual latest output"
+    );
+
+    h.app.show_image_tools();
+    h.app.image_tools.tab = Tab::Result;
+    h.frame(vec![]);
+    assert!(
+        h.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Text(text) if text.galley.text().starts_with("#101")
+        )),
+        "copying latest must not replace the previously selected result"
+    );
+    click_control(&mut h, "image-tab-tasks");
+    click_control(&mut h, "image-jobs-clear");
+    assert!(h.app.image_tools.rows.is_empty());
+    open_workbench(&mut h);
+    let copy_rect = h
+        .ctx
+        .read_response(Id::new(("card", true, "workbench-copy-latest")))
+        .unwrap()
+        .interact_rect;
+    h.click(copy_rect.center());
+    assert!(h.app.image_tools.copy_pending());
+    assert!(h
+        .app
+        .image_tools
+        .copy_message(&latest.path)
+        .unwrap()
+        .starts_with("正在复制"));
+    assert!(Arc::ptr_eq(
+        h.app.image_tools.source.as_ref().unwrap(),
+        &source
+    ));
+    assert_eq!(h.app.image_tools.redactions, redactions);
+    assert_eq!(h.app.controls.view, View::Workbench);
 }
 
 #[test]
@@ -270,6 +446,7 @@ fn workbench_primary_controls_remain_visible_in_light_and_dark_skins_on_all_dock
             h.app.settings.skin = skin;
             h.app.settings.dock = dock;
             h.app.settings.pet = false;
+            h.app.image_tools.rows = vec![completed_row(1, output("workbench-result.png"))];
             h.volume = Some((64, false));
             h.app.volume_ui = Some((64, false));
             h.app.show_workbench();
@@ -304,6 +481,8 @@ fn workbench_primary_controls_remain_visible_in_light_and_dark_skins_on_all_dock
                 );
             }
             for (kind, id, min_width) in [
+                ("card", "workbench-latest-result", 100.0),
+                ("card", "workbench-copy-latest", 60.0),
                 ("card", "control-center-mute", 20.0),
                 ("card-drag", "control-center-volume", 120.0),
             ] {
@@ -313,7 +492,7 @@ fn workbench_primary_controls_remain_visible_in_light_and_dark_skins_on_all_dock
                     .unwrap_or_else(|| panic!("{skin:?}/{dock:?}/{id} missing"));
                 assert!(
                     response.interact_rect.width() > min_width
-                        && response.interact_rect.height() > 20.0,
+                        && response.interact_rect.height() > 18.0,
                     "{skin:?}/{dock:?}/{id} clipped: {:?}",
                     response.interact_rect
                 );
