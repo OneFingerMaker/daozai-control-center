@@ -218,6 +218,7 @@ pub enum Cmd {
     DisconnectNotifications,
     SetAutostart(bool),
     AddFiles,
+    ChooseImage,
     DragFile(PathBuf),
     QuotaRefresh,
     QuotaConnected,
@@ -892,6 +893,7 @@ pub struct App {
     pub(crate) page: usize,
     pub(crate) control_center_open: bool,
     pub(crate) controls: crate::system_controls::State,
+    pub(crate) image_tools: crate::image_task_ui::State,
     page_from: usize,
     #[cfg(feature="sdk-js")]
     status_pages: Vec<(String, String)>,
@@ -1162,6 +1164,7 @@ impl App {
             page: initial_page,
             control_center_open: false,
             controls: Default::default(),
+            image_tools: Default::default(),
             page_from: initial_page,
             #[cfg(feature="sdk-js")]
             status_pages,
@@ -2229,6 +2232,7 @@ impl App {
 
     pub(crate) fn cancel_edit(&mut self) {
         self.controls.clear_input();
+        self.image_tools.cancel_drag();
         #[cfg(feature="sdk-js")]
         {self.plugin_form_focused=false;}
         self.settings_editing=false;
@@ -2455,7 +2459,9 @@ impl App {
     }
 
     fn page_content_height(&self)->f32 {
-        if self.control_center_open { return crate::control_center::HEIGHT; }
+        if self.control_center_open {
+            return if self.controls.view == crate::system_controls::View::Images { crate::image_task_ui::HEIGHT } else { crate::control_center::HEIGHT };
+        }
         #[cfg(feature="sdk-js")]
         {
             if let Some(index)=self.page.checked_sub(PAGE_NAMES.len()) {
@@ -2485,6 +2491,7 @@ impl App {
     // ---------------------------------------------------------------
     pub fn frame(&mut self, ui: &mut egui::Ui, win: Rect, env: &Env) -> FrameOut {
         let ctx = ui.ctx().clone();
+        self.poll_image_tasks(&ctx);
         #[cfg(feature="sdk-js")]
         {
             self.pet.expressions.set_sheets(self.plugins.appearance_pet());
@@ -2592,6 +2599,7 @@ impl App {
         // 放不下整组时不挤压其他常驻项，整组隐藏。
         let wireless_w=self.wireless_bar_width();
         if !wireless.is_empty()&&wireless_w<=self.resident_limit()-layout.width-12.0 {layout.append_bluetooth(wireless_w);}
+        if self.image_tools.badge().is_some() {layout.append_image_tasks();}
         #[cfg(feature="sdk-js")]
         {
             let suppress = self.plugin_pins_suppressed(env);
@@ -2679,7 +2687,14 @@ impl App {
         };
         #[cfg(not(all(windows, feature="sdk-js")))]
         let plugin_drop_hovered = false;
-        let hovering_files = self.settings.visible_pages[3] && hovering_files && !plugin_drop_hovered;
+        let image_drop_target = self.image_drop_active();
+        let image_hovered = image_drop_target && hovering_files && !plugin_drop_hovered;
+        let dropped = if image_drop_target && !dropped.is_empty() {
+            ctx.input_mut(|input| input.raw.dropped_files.clear());
+            self.import_image_files(dropped);
+            Vec::new()
+        } else { dropped };
+        let hovering_files = self.settings.visible_pages[3] && hovering_files && !plugin_drop_hovered && !image_drop_target;
         if !dropped.is_empty() && self.settings.visible_pages[3] {
             self.on_drop(dropped);
             self.show_page(3);
@@ -2823,13 +2838,13 @@ impl App {
             }
         } else {self.wheel_delta=0.0;}
         let volume_dragging=self.music_volume_open && ctx.is_being_dragged(egui::Id::new(("card-drag",true,"m-volume-track")))
-            || self.control_center_open && ["control-center-volume","control-center-brightness"].iter().any(|id|ctx.is_being_dragged(egui::Id::new(("card-drag",true,*id))));
+            || self.control_center_open && ["control-center-volume","control-center-brightness","image-redaction-canvas","image-quality"].iter().any(|id|ctx.is_being_dragged(egui::Id::new(("card-drag",true,*id))));
         if opening_area_hovered && !page_hover && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.hover_lock = true;
         }
         let hover_wants_open = (page_hover || self.open && opening_area_hovered) && !self.hover_lock
             && (self.compact_notices() || self.notice.is_none() || self.open);
-        let want = plugin_notice_detail || self.hold_open || hover_wants_open || self.open && on_notice || (self.open && self.t<self.forced_open_until) || self.drag_hot || plugin_drop_hovered || volume_dragging || (self.is_editing() && self.open);
+        let want = plugin_notice_detail || self.hold_open || hover_wants_open || self.open && on_notice || (self.open && self.t<self.forced_open_until) || self.drag_hot || plugin_drop_hovered || image_hovered || volume_dragging || (self.is_editing() && self.open);
         #[cfg(feature="sdk-js")]
         let want = {
             if env.screen_locked || env.fullscreen_hidden || self.status_values_blocked(env) || plugin_notice_detail {
@@ -3203,6 +3218,7 @@ impl App {
         let repaint_after=if pet_visible {
             repaint_after.min(self.pet.body_frame_delay().unwrap_or(std::time::Duration::MAX))
         } else { repaint_after };
+        let repaint_after = if self.image_tools.pending() { repaint_after.min(Duration::from_millis(100)) } else { repaint_after };
         let repaint_after = if env.screen_locked || env.fullscreen_hidden {Duration::from_secs(1)} else {repaint_after.max(self.frame_interval())};
         cmds.append(&mut self.pending);
         let next_hit=if side {self.side_hit_rect(win,self.progress(),self.page_height.pos).translate(offset)} else {orient(self.hit_rect(cx,top,self.progress()))};
@@ -3238,9 +3254,10 @@ impl App {
         let editing = editing || self.plugin_keyboard.is_some() && self.open;
         let shelf_drop_zone = || self.settings.visible_pages[3].then(||rel(if side {self.island_rect(win,PW,self.expanded_height()).translate(offset)} else {orient(Rect::from_min_size(Pos2::new(cx-PW/2.0,top),Vec2::new(PW,96.0)))}));
         #[cfg(all(windows, feature="sdk-js"))]
-        let file_drop_zone = self.active_file_drop(env).map(|_| rel(panel.intersect(win))).or_else(shelf_drop_zone);
+        let file_drop_zone = self.active_file_drop(env).map(|_| rel(panel.intersect(win)))
+            .or_else(|| self.image_drop_active().then(|| rel(panel.intersect(win)))).or_else(shelf_drop_zone);
         #[cfg(not(all(windows, feature="sdk-js")))]
-        let file_drop_zone = shelf_drop_zone();
+        let file_drop_zone = self.image_drop_active().then(|| rel(panel.intersect(win))).or_else(shelf_drop_zone);
         FrameOut {
             geometry_transitioning,
             region: rel(floating_toast.into_iter().chain(self.shelf_menu_rect.map(|r|r.union(r + ctx.style().visuals.popup_shadow.margin()).expand(1.0 / ctx.pixels_per_point()))).fold(region,Rect::union).intersect(ui.max_rect())),
@@ -4204,6 +4221,7 @@ impl App {
             if let Some(x)=layout.x[bar::PERFORMANCE] {self.performance_bar(&c,local_cx+x);}
             self.draw_wireless_bar(&c,local_cx,&layout);
             if let Some(x)=layout.x[bar::WEATHER] { self.draw_pill_weather(&c,local_cx+x,&layout); }
+            if let Some(x)=layout.x[bar::IMAGE_TASKS] { self.draw_image_task_badge(&c,local_cx+x,15.0,false); }
             #[cfg(feature="sdk-js")]
             {
                 let theme = self.pinned_canvas_theme();
