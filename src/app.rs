@@ -892,6 +892,7 @@ pub struct App {
     // 切页
     pub(crate) page: usize,
     pub(crate) control_center_open: bool,
+    pub(crate) workbench_return: bool,
     pub(crate) controls: crate::system_controls::State,
     pub(crate) image_tools: crate::image_task_ui::State,
     page_from: usize,
@@ -1163,6 +1164,7 @@ impl App {
             grip_hover_since: None,
             page: initial_page,
             control_center_open: false,
+            workbench_return: false,
             controls: Default::default(),
             image_tools: Default::default(),
             page_from: initial_page,
@@ -1880,10 +1882,28 @@ impl App {
         self.subpage = None;
         self.music_volume_open = false;
         self.control_center_open = true;
+        self.workbench_return = false;
         self.controls.view = crate::system_controls::View::Home;
         self.controls.read = [false; 3];
         self.hover_lock = false;
         self.h.target = self.expanded_height();
+    }
+
+    pub fn show_workbench(&mut self) {
+        self.show_control_center();
+        self.workbench_return = true;
+        self.controls.show(crate::system_controls::View::Workbench);
+    }
+
+    pub(crate) fn workbench_developer_page(&self) -> Option<(usize, &'static str)> {
+        #[cfg(all(windows, feature="sdk-js"))]
+        if let Some(index) = self.status_pages.iter().position(|(id, _)| id == crate::codex_live_ui::SAMPLE_ID) {
+            let page = PAGE_NAMES.len() + index;
+            if self.module_on(page) {
+                return Some((page, crate::tr!("开发任务", "Dev tasks")));
+            }
+        }
+        self.module_on(QUOTA_PAGE).then_some((QUOTA_PAGE, crate::tr!("AI 额度", "AI usage")))
     }
 
     pub fn capture_tool_file(
@@ -1893,7 +1913,9 @@ impl App {
         now: f64,
     ) {
         // 原生选择器可能打开很久，返回后给用户完整的保存时间，并保留未保存的草稿。
+        let from_workbench = self.control_center_open && self.workbench_return;
         self.show_control_center();
+        self.workbench_return = from_workbench;
         self.controls.show(crate::system_controls::View::CaptureTools);
         self.controls.capture_kind = kind;
         self.forced_open_until = now + 4.0;
@@ -1909,7 +1931,9 @@ impl App {
     }
 
     pub fn capture_failed(&mut self, message: impl Into<String>) {
+        let from_workbench = self.workbench_return;
         self.show_control_center();
+        self.workbench_return = from_workbench;
         self.say(message);
     }
     pub fn frame_interval(&self) -> Duration { self.settings.frame_rate.interval(self.render_compat_running) }
@@ -2178,7 +2202,7 @@ impl App {
 
     /// 带过渡地切到某页。`dir` > 0 表示内容从右侧进入。
     pub(crate) fn go(&mut self, page: usize, dir: f32) {
-        if self.module_on(page) { self.control_center_open = false; self.controls.clear_input(); }
+        if self.module_on(page) { self.control_center_open = false; self.workbench_return = false; self.controls.clear_input(); }
         if page == self.page || !self.module_on(page) { return; }
         #[cfg(feature="sdk-js")]
         self.plugins.clear_island_prompts();
@@ -2233,6 +2257,7 @@ impl App {
     pub(crate) fn cancel_edit(&mut self) {
         self.controls.clear_input();
         self.image_tools.cancel_drag();
+        self.image_tools.end_keyboard_session();
         #[cfg(feature="sdk-js")]
         {self.plugin_form_focused=false;}
         self.settings_editing=false;
@@ -4511,8 +4536,8 @@ impl App {
         if all_pages.is_empty() { return; }
         if all_pages.len() == 1 {
             if self.draw_control_center_shortcut(c, PW / 2.0, self.page_height.pos - 13.0) {
-                if self.control_center_open { self.control_center_open = false; self.controls.clear_input(); }
-                else { self.show_control_center(); }
+                if self.control_center_open { self.control_center_open = false; self.workbench_return = false; self.controls.clear_input(); }
+                else { self.show_workbench(); }
             }
             return;
         }
@@ -4641,8 +4666,8 @@ impl App {
             self.go(i, dir);
         }
         if center_clicked {
-            if self.control_center_open { self.control_center_open = false; self.controls.clear_input(); }
-            else { self.show_control_center(); }
+            if self.control_center_open { self.control_center_open = false; self.workbench_return = false; self.controls.clear_input(); }
+            else { self.show_workbench(); }
         }
     }
 

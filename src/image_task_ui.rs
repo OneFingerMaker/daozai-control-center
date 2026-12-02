@@ -17,20 +17,85 @@ use std::{
 };
 
 pub(crate) const HEIGHT: f32 = 360.0;
-const CANVAS: Rect = Rect::from_min_max(Pos2::new(43.0, 80.0), Pos2::new(376.0, 200.0));
 const MAX_ROWS: usize = 24;
+const MAX_EDGES: [Option<u32>; 4] = [None, Some(1920), Some(1280), Some(640)];
+
+pub(crate) fn source_canvas() -> Rect {
+    Rect::from_min_max(Pos2::new(43.0, 80.0), Pos2::new(376.0, 240.0))
+}
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum Tab {
     #[default]
     Editor,
+    Export,
     Tasks,
     Result,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Preset {
+    #[default]
+    Archive,
+    Share,
+    Web,
+}
+
+impl Preset {
+    const ALL: [Self; 3] = [Self::Archive, Self::Share, Self::Web];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Archive => crate::tr!("清晰留存", "Keep detail"),
+            Self::Share => crate::tr!("日常分享", "Daily sharing"),
+            Self::Web => crate::tr!("网页无损", "Lossless web"),
+        }
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            Self::Archive => crate::tr!("PNG · 原尺寸", "PNG · original"),
+            Self::Share => "JPEG 80 · 1920",
+            Self::Web => "WebP · 1280",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum JobFilter {
+    #[default]
+    All,
+    Active,
+    Completed,
+    Problems,
+}
+
+impl JobFilter {
+    const ALL: [Self; 4] = [Self::All, Self::Active, Self::Completed, Self::Problems];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => crate::tr!("全部", "All"),
+            Self::Active => crate::tr!("进行中", "Active"),
+            Self::Completed => crate::tr!("已完成", "Done"),
+            Self::Problems => crate::tr!("异常", "Issues"),
+        }
+    }
+
+    fn accepts(self, status: &TaskStatus) -> bool {
+        match self {
+            Self::All => true,
+            Self::Active => !status.is_terminal(),
+            Self::Completed => matches!(status, TaskStatus::Success(_)),
+            Self::Problems => matches!(status, TaskStatus::Failed(_) | TaskStatus::Cancelled),
+        }
+    }
 }
 
 pub(crate) struct Row {
     pub id: TaskId,
     pub name: String,
+    pub summary: String,
     pub status: TaskStatus,
     pub seen: bool,
     pub cancel_requested: bool,
@@ -49,14 +114,20 @@ pub(crate) struct State {
     pub format: OutputFormat,
     pub quality: u8,
     size_index: usize,
+    preset: Option<Preset>,
     pub rows: Vec<Row>,
     pub tab: Tab,
+    pub(crate) return_view: View,
+    keyboard_active: bool,
+    keyboard_focus_requested: bool,
+    latest_success: Option<(TaskId, OutputImage)>,
     result: Option<(TaskId, OutputImage)>,
     result_texture: Option<TextureHandle>,
     copy_rx: Option<mpsc::Receiver<Result<(), String>>>,
     copy_name: Option<String>,
     pub message: Option<String>,
     first: usize,
+    filter: JobFilter,
 }
 
 impl Default for State {
@@ -74,14 +145,20 @@ impl Default for State {
             format: OutputFormat::Png,
             quality: 80,
             size_index: 0,
+            preset: Some(Preset::Archive),
             rows: Vec::new(),
             tab: Tab::Editor,
+            return_view: View::Home,
+            keyboard_active: false,
+            keyboard_focus_requested: false,
+            latest_success: None,
             result: None,
             result_texture: None,
             copy_rx: None,
             copy_name: None,
             message: None,
             first: 0,
+            filter: JobFilter::All,
         }
     }
 }
@@ -135,6 +212,59 @@ fn texture(ctx: &egui::Context, name: &str, pixels: &image::RgbaImage) -> Textur
     )
 }
 
+fn primary_button(c: &Card, y: f32, label: &str, id: &'static str, enabled: bool) -> bool {
+    if enabled {
+        c.fill(43.0, y, 333.0, 25.0, 7.0, theme::CYAN.gamma_multiply(0.22));
+    }
+    let clicked = button(c, 43.0, y, 333.0, label, id, enabled);
+    if enabled {
+        c.stroke(43.0, y, 333.0, 25.0, 7.0, 1.0, theme::CYAN);
+    }
+    clicked
+}
+
+fn preset_buttons(c: &Card, state: &mut State, y: f32, height: f32) {
+    for (index, preset) in Preset::ALL.into_iter().enumerate() {
+        let x = 43.0 + index as f32 * 113.0;
+        let response = c
+            .hit(x, y, 107.0, height, ("image-preset", index))
+            .on_hover_text(preset.description())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        c.fill(
+            x,
+            y,
+            107.0,
+            height,
+            6.0,
+            Color32::from_white_alpha(if response.hovered() { 32 } else { 18 }),
+        );
+        c.text(
+            x + 53.5,
+            y + height / 2.0 - 1.0,
+            preset.label(),
+            10.0,
+            W::Semibold,
+            theme::WHITE,
+            H::Center,
+        );
+        c.text(
+            x + 53.5,
+            y + height / 2.0 + 10.0,
+            preset.description(),
+            9.0,
+            W::Regular,
+            theme::GRAY,
+            H::Center,
+        );
+        if response.clicked() && c.live {
+            state.apply_preset(preset);
+        }
+        if state.preset == Some(preset) {
+            c.stroke(x, y, 107.0, height, 6.0, 1.0, theme::CYAN);
+        }
+    }
+}
+
 impl State {
     fn engine(&mut self) -> &ImageTasks {
         self.engine.get_or_insert_with(ImageTasks::new)
@@ -143,6 +273,76 @@ impl State {
         self.loading.is_some()
             || self.copy_rx.is_some()
             || self.engine.as_ref().is_some_and(ImageTasks::has_pending)
+    }
+    pub(crate) fn latest_output(&self) -> Option<OutputImage> {
+        self.latest_result().map(|(_, output)| output)
+    }
+    fn latest_result(&self) -> Option<(TaskId, OutputImage)> {
+        self.rows
+            .iter()
+            .filter_map(|row| match &row.status {
+                TaskStatus::Success(TaskResult::Processed(output)) => {
+                    Some((row.id, output.clone()))
+                }
+                _ => None,
+            })
+            .chain(self.latest_success.clone())
+            .max_by_key(|(id, _)| *id)
+    }
+    fn select_latest_result(&mut self) -> bool {
+        if let Some(result) = self.latest_result() {
+            if let Some(row) = self.rows.iter_mut().find(|row| row.id == result.0) {
+                row.seen = true;
+            }
+            self.latest_success = Some(result.clone());
+            self.result = Some(result);
+            self.result_texture = None;
+            self.tab = Tab::Result;
+            self.message = None;
+            true
+        } else {
+            false
+        }
+    }
+    fn apply_preset(&mut self, preset: Preset) {
+        let (format, size_index) = match preset {
+            Preset::Archive => (OutputFormat::Png, 0),
+            Preset::Share => (OutputFormat::Jpeg, 1),
+            Preset::Web => (OutputFormat::WebP, 2),
+        };
+        self.format = format;
+        self.quality = 80;
+        self.size_index = size_index;
+        self.preset = Some(preset);
+        self.message = None;
+    }
+    fn expected_dimensions(&self, source: &LoadedImage) -> (u32, u32) {
+        MAX_EDGES[self.size_index].map_or((source.width, source.height), |edge| {
+            crate::image_tasks::fit_dimensions(source.width, source.height, edge)
+        })
+    }
+    fn output_summary(&self, source: &LoadedImage) -> String {
+        let (width, height) = self.expected_dimensions(source);
+        if self.format == OutputFormat::Jpeg {
+            format!("JPEG {} · {width} × {height}", self.quality)
+        } else {
+            format!("{} · {width} × {height}", self.format.label())
+        }
+    }
+    fn current_settings_label(&self) -> String {
+        let name = self
+            .preset
+            .map(Preset::label)
+            .unwrap_or(crate::tr!("自定义", "Custom"));
+        self.source.as_ref().map_or_else(
+            || {
+                crate::tr!(
+                    "{name} · 导入后显示输出尺寸",
+                    "{name} · import to see output dimensions";
+                )
+            },
+            |source| format!("{name} · {}", self.output_summary(source)),
+        )
     }
     pub(crate) fn badge(&self) -> Option<String> {
         let active = self
@@ -203,11 +403,16 @@ impl State {
     pub(crate) fn cancel_drag(&mut self) {
         self.drag_start = None;
     }
+    pub(crate) fn end_keyboard_session(&mut self) {
+        self.keyboard_active = false;
+        self.keyboard_focus_requested = false;
+    }
     fn load(&mut self, path: PathBuf) -> Result<(), String> {
         if let Some(old) = self.loading.take() {
             self.engine().cancel(old);
         }
         let id = self.engine().submit_load(path)?;
+        self.keyboard_focus_requested = true;
         self.loading = Some(id);
         self.tab = Tab::Editor;
         self.message = None;
@@ -224,18 +429,21 @@ impl State {
             redactions: self.redactions.clone(),
             format: self.format,
             jpeg_quality: self.quality,
-            max_edge: [None, Some(1920), Some(1280), Some(640)][self.size_index],
+            max_edge: MAX_EDGES[self.size_index],
         };
+        let summary = self.output_summary(&source);
         let id = self.engine().submit_process(request)?;
         self.rows.push(Row {
             id,
             name: filename(&source.source_path),
+            summary,
             status: TaskStatus::Queued,
             seen: false,
             cancel_requested: false,
         });
         self.trim_rows();
-        self.first = self.rows.len().saturating_sub(4);
+        self.filter = JobFilter::All;
+        self.first = self.rows.len().saturating_sub(1) / 4 * 4;
         self.tab = Tab::Tasks;
         self.message = None;
         Ok(())
@@ -261,13 +469,17 @@ impl State {
         self.message = None;
     }
     fn clear_finished(&mut self) {
+        // Keep the latest deliverable reachable after its history row is removed.
+        let tab = self.tab;
+        self.select_latest_result();
+        self.tab = tab;
         if let Some(engine) = &self.engine {
             for row in self.rows.iter().filter(|row| row.status.is_terminal()) {
                 engine.forget(row.id);
             }
         }
         self.rows.retain(|row| !row.status.is_terminal());
-        self.first = self.first.min(self.rows.len().saturating_sub(4));
+        self.first = self.first.min(self.rows.len().saturating_sub(1) / 4 * 4);
         self.message = Some(
             crate::tr!(
                 "已清理记录，结果文件保留",
@@ -304,16 +516,32 @@ impl State {
 
 impl App {
     pub fn show_image_tools(&mut self) {
+        let from_workbench = self.control_center_open && self.workbench_return;
+        let return_view = if self.control_center_open {
+            match self.controls.view {
+                View::Workbench => View::Workbench,
+                View::Images => self.image_tools.return_view,
+                _ => View::Home,
+            }
+        } else {
+            View::Home
+        };
         self.show_control_center();
+        self.workbench_return = from_workbench;
+        self.image_tools.return_view = return_view;
         self.controls.show(View::Images);
         self.image_tools.tab = Tab::Editor;
     }
     pub(crate) fn show_image_tasks(&mut self) {
         self.show_image_tools();
         self.image_tools.tab = Tab::Tasks;
-        for row in &mut self.image_tools.rows {
-            row.seen = true;
+    }
+    pub(crate) fn show_latest_image_result(&mut self) -> bool {
+        if self.image_tools.latest_output().is_none() {
+            return false;
         }
+        self.show_image_tools();
+        self.image_tools.select_latest_result()
     }
     pub(crate) fn image_drop_active(&self) -> bool {
         self.control_center_open && self.controls.view == View::Images
@@ -386,6 +614,15 @@ impl App {
                     }
                     row.status = snapshot.status;
                     row.cancel_requested = snapshot.cancel_requested;
+                    if let TaskStatus::Success(TaskResult::Processed(output)) = &row.status {
+                        if state
+                            .latest_success
+                            .as_ref()
+                            .is_none_or(|(id, _)| row.id > *id)
+                        {
+                            state.latest_success = Some((row.id, output.clone()));
+                        }
+                    }
                 } else if !row.status.is_terminal() {
                     row.status = TaskStatus::Failed(
                         crate::tr!(
@@ -469,32 +706,103 @@ impl App {
     }
 
     pub(crate) fn draw_image_tools(&mut self, c: &Card, cmds: &mut Vec<Cmd>) {
-        self.controls.editing = self.image_tools.drag_start.is_some();
+        if !c.ui.input(|input| input.focused) {
+            self.image_tools.keyboard_active = false;
+        }
+        let dialog_open =
+            self.settings_open || self.task_dialog.is_some() || self.calendar.draft.is_some();
+        // Hovering the island must not take focus from the foreground app.
+        // An explicit click in the image workspace starts a local key session.
+        if c.live
+            && !dialog_open
+            && (self.image_tools.keyboard_focus_requested
+                || c.ui.input(|input| {
+                    input.pointer.any_pressed()
+                        && input
+                            .pointer
+                            .interact_pos()
+                            .is_some_and(|point| c.rect(43.0, 40.0, 333.0, 285.0).contains(point))
+                }))
+        {
+            self.image_tools.keyboard_active = true;
+            self.image_tools.keyboard_focus_requested = false;
+            cmds.push(Cmd::Focus);
+        }
+        self.controls.editing =
+            self.image_tools.keyboard_active || self.image_tools.drag_start.is_some();
+        let text_focused =
+            c.ui.ctx()
+                .memory(|memory| memory.focused())
+                .is_some_and(|id| egui::TextEdit::load_state(c.ui.ctx(), id).is_some());
+        let shortcuts_allowed = c.live
+            && self.image_tools.keyboard_active
+            && self.control_center_open
+            && self.controls.view == View::Images
+            && c.ui.input(|input| input.focused)
+            && !text_focused
+            && !c
+                .ui
+                .ctx()
+                .memory(|memory| memory.any_popup_open() || memory.top_modal_layer().is_some())
+            && !self.settings_open
+            && self.task_dialog.is_none()
+            && self.calendar.draft.is_none()
+            && self.image_tools.drag_start.is_none();
+        if shortcuts_allowed {
+            if self.image_tools.tab == Tab::Editor
+                && c.ui
+                    .input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::Z))
+            {
+                self.image_tools.redactions.pop();
+            }
+            if matches!(self.image_tools.tab, Tab::Editor | Tab::Export)
+                && self.image_tools.source.is_some()
+                && self.image_tools.loading.is_none()
+                && c.ui
+                    .input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::Enter))
+            {
+                if let Err(error) = self.image_tools.submit() {
+                    self.image_tools.message = Some(error);
+                }
+            }
+        }
         for (x, width, tab, label, id) in [
             (
                 43.0,
-                103.0,
+                72.0,
                 Tab::Editor,
                 crate::tr!("编辑", "Edit"),
                 "image-tab-editor",
             ),
             (
-                154.0,
-                103.0,
+                123.0,
+                86.0,
+                Tab::Export,
+                crate::tr!("导出设置", "Export"),
+                "image-tab-export",
+            ),
+            (
+                217.0,
+                72.0,
                 Tab::Tasks,
                 crate::tr!("任务", "Jobs"),
                 "image-tab-tasks",
             ),
+            (
+                297.0,
+                79.0,
+                Tab::Result,
+                crate::tr!("结果", "Result"),
+                "image-tab-result",
+            ),
         ] {
             if button(c, x, 40.0, width, label, id, true) {
-                self.image_tools.tab = tab;
                 self.image_tools.message = None;
-                self.image_tools.reset_view();
-                if tab == Tab::Tasks {
-                    for row in &mut self.image_tools.rows {
-                        row.seen = true;
-                    }
+                self.image_tools.cancel_drag();
+                if tab == Tab::Result && self.image_tools.result.is_none() {
+                    self.image_tools.select_latest_result();
                 }
+                self.image_tools.tab = tab;
             }
             if self.image_tools.tab == tab {
                 c.stroke(x, 40.0, width, 25.0, 7.0, 1.0, theme::CYAN);
@@ -502,25 +810,27 @@ impl App {
         }
         if button(
             c,
-            265.0,
-            40.0,
-            111.0,
-            crate::tr!("导入图片", "Import image"),
+            315.0,
+            6.0,
+            61.0,
+            crate::tr!("导入图片", "Import"),
             "image-import",
             true,
         ) {
             cmds.push(Cmd::ChooseImage);
         }
         match self.image_tools.tab {
-            Tab::Editor => self.draw_image_editor(c),
+            Tab::Editor => self.draw_image_editor(c, cmds),
+            Tab::Export => self.draw_image_export(c),
             Tab::Tasks => self.draw_image_jobs(c),
             Tab::Result => self.draw_image_result(c, cmds),
         }
     }
 
-    fn draw_image_editor(&mut self, c: &Card) {
+    fn draw_image_editor(&mut self, c: &Card, cmds: &mut Vec<Cmd>) {
         let state = &mut self.image_tools;
         let source = state.source.clone();
+        let canvas_rect = source_canvas();
         if let Some(source) = &source {
             note(
                 c,
@@ -535,12 +845,17 @@ impl App {
                 theme::GRAY,
             );
         }
-        let canvas = c.clipped(CANVAS.left(), CANVAS.top(), CANVAS.width(), CANVAS.height());
+        let canvas = c.clipped(
+            canvas_rect.left(),
+            canvas_rect.top(),
+            canvas_rect.width(),
+            canvas_rect.height(),
+        );
         canvas.fill(
-            CANVAS.left(),
-            CANVAS.top(),
-            CANVAS.width(),
-            CANVAS.height(),
+            canvas_rect.left(),
+            canvas_rect.top(),
+            canvas_rect.width(),
+            canvas_rect.height(),
             6.0,
             Color32::from_gray(38),
         );
@@ -557,13 +872,18 @@ impl App {
                     )
                 })
                 .id();
-            let hit = canvas.hit_drag(
-                CANVAS.left(),
-                CANVAS.top(),
-                CANVAS.width(),
-                CANVAS.height(),
-                "image-redaction-canvas",
-            );
+            let hit = canvas
+                .hit_drag(
+                    canvas_rect.left(),
+                    canvas_rect.top(),
+                    canvas_rect.width(),
+                    canvas_rect.height(),
+                    "image-redaction-canvas",
+                )
+                .on_hover_text(crate::tr!(
+                    "拖框打码 · 滚轮放大 · 右键平移 · Ctrl+Z 撤销",
+                    "Drag to redact · wheel to zoom · right-drag to pan · Ctrl+Z to undo"
+                ));
             if hit.hovered() && c.live {
                 let delta = c.ui.input(|i| i.raw_scroll_delta.y);
                 if delta != 0.0 {
@@ -573,19 +893,19 @@ impl App {
                     state.pan += c.ui.input(|i| i.pointer.delta()) / c.s;
                 }
             }
-            let scale = (CANVAS.width() / source.width as f32)
-                .min(CANVAS.height() / source.height as f32)
+            let scale = (canvas_rect.width() / source.width as f32)
+                .min(canvas_rect.height() / source.height as f32)
                 * state.zoom;
             let size = Vec2::new(source.width as f32, source.height as f32) * scale;
             state.pan.x = state.pan.x.clamp(
-                -(size.x - CANVAS.width()).max(0.0) / 2.0,
-                (size.x - CANVAS.width()).max(0.0) / 2.0,
+                -(size.x - canvas_rect.width()).max(0.0) / 2.0,
+                (size.x - canvas_rect.width()).max(0.0) / 2.0,
             );
             state.pan.y = state.pan.y.clamp(
-                -(size.y - CANVAS.height()).max(0.0) / 2.0,
-                (size.y - CANVAS.height()).max(0.0) / 2.0,
+                -(size.y - canvas_rect.height()).max(0.0) / 2.0,
+                (size.y - canvas_rect.height()).max(0.0) / 2.0,
             );
-            let origin = CANVAS.center() + state.pan - size / 2.0;
+            let origin = canvas_rect.center() + state.pan - size / 2.0;
             canvas.painter.image(
                 texture.id(),
                 c.rect(origin.x, origin.y, size.x, size.y),
@@ -656,15 +976,33 @@ impl App {
                 }
             }
         } else {
+            let import = canvas
+                .hit(43.0, 80.0, 333.0, 160.0, "image-empty-import")
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if c.live && state.loading.is_none() && import.clicked() {
+                cmds.push(Cmd::ChooseImage);
+            }
             canvas.text(
                 209.5,
-                140.0,
+                canvas_rect.center().y - 8.0,
                 crate::tr!(
-                    "拖入一张 PNG / JPEG / WebP 图片",
-                    "Drop one PNG / JPEG / WebP image"
+                    "拖入图片，或点击这里选择文件",
+                    "Drop an image, or click to choose a file"
                 ),
                 11.0,
                 W::Semibold,
+                theme::GRAY,
+                H::Center,
+            );
+            canvas.text(
+                209.5,
+                canvas_rect.center().y + 14.0,
+                crate::tr!(
+                    "PNG / JPEG / WebP · 保留原文件",
+                    "PNG / JPEG / WebP · original kept"
+                ),
+                10.0,
+                W::Regular,
                 theme::GRAY,
                 H::Center,
             );
@@ -672,7 +1010,7 @@ impl App {
         if state.loading.is_some() {
             canvas.text(
                 209.5,
-                185.0,
+                canvas_rect.bottom() - 12.0,
                 crate::tr!("正在后台读取图片…", "Loading image in background…"),
                 11.0,
                 W::Bold,
@@ -694,7 +1032,7 @@ impl App {
             if button(
                 c,
                 x,
-                207.0,
+                243.0,
                 width,
                 label,
                 id,
@@ -718,80 +1056,11 @@ impl App {
                 }
             }
         }
-        for (i, format) in [OutputFormat::Png, OutputFormat::Jpeg, OutputFormat::WebP]
-            .into_iter()
-            .enumerate()
-        {
-            let x = 43.0 + i as f32 * 113.0;
-            if button(
-                c,
-                x,
-                239.0,
-                107.0,
-                format.label(),
-                ("image-format", i),
-                true,
-            ) {
-                state.format = format;
-            }
-            if state.format == format {
-                c.stroke(x, 239.0, 107.0, 25.0, 7.0, 1.0, theme::CYAN);
-            }
-        }
-        if state.format == OutputFormat::Jpeg {
-            c.text(
-                43.0,
-                287.0,
-                &format!("{} {}", crate::tr!("质量", "Quality"), state.quality),
-                11.0,
-                W::Regular,
-                theme::GRAY,
-                H::Left,
-            );
-            let r = c.hit_drag(108.0, 270.0, 89.0, 25.0, "image-quality");
-            if c.live && (r.clicked() || r.dragged()) {
-                if let Some(point) = r.interact_pointer_pos() {
-                    state.quality = (((c.to_local(point).x - 108.0) / 89.0 * 99.0).round() as i32
-                        + 1)
-                    .clamp(1, 100) as u8;
-                }
-            }
-            c.fill(108.0, 281.0, 89.0, 3.0, 1.0, theme::DIM);
-            c.circle(
-                108.0 + (state.quality - 1) as f32 / 99.0 * 89.0,
-                282.5,
-                4.0,
-                theme::CYAN,
-            );
-        } else {
-            c.text(
-                43.0,
-                287.0,
-                crate::tr!("无损编码", "Lossless encoding"),
-                11.0,
-                W::Regular,
-                theme::GRAY,
-                H::Left,
-            );
-        }
-        let edge = [crate::tr!("原尺寸", "Original"), "1920", "1280", "640"][state.size_index];
-        if button(
+        preset_buttons(c, state, 271.0, 25.0);
+        if primary_button(
             c,
-            214.0,
-            270.0,
-            162.0,
-            &format!("{} · {edge}", crate::tr!("最长边", "Max edge")),
-            "image-max-edge",
-            true,
-        ) {
-            state.size_index = (state.size_index + 1) % 4;
-        }
-        if button(
-            c,
-            43.0,
             300.0,
-            333.0,
-            crate::tr!("开始处理 · 加入任务", "Process · add to jobs"),
+            crate::tr!("开始处理 · Ctrl+Enter", "Process · Ctrl+Enter"),
             "image-process",
             source.is_some() && state.loading.is_none(),
         ) {
@@ -802,9 +1071,144 @@ impl App {
         note(
             c,
             336.0,
+            state
+                .message
+                .as_deref()
+                .unwrap_or(&state.current_settings_label()),
+            theme::GRAY,
+        );
+    }
+
+    fn draw_image_export(&mut self, c: &Card) {
+        let state = &mut self.image_tools;
+        note(c, 78.0, &state.current_settings_label(), theme::GRAY);
+        preset_buttons(c, state, 87.0, 35.0);
+        c.text(
+            43.0,
+            143.0,
+            crate::tr!("输出格式", "Output format"),
+            11.0,
+            W::Semibold,
+            theme::GRAY,
+            H::Left,
+        );
+        for (i, format) in [OutputFormat::Png, OutputFormat::Jpeg, OutputFormat::WebP]
+            .into_iter()
+            .enumerate()
+        {
+            let x = 43.0 + i as f32 * 113.0;
+            if button(
+                c,
+                x,
+                151.0,
+                107.0,
+                format.label(),
+                ("image-format", i),
+                true,
+            ) {
+                state.format = format;
+                state.preset = None;
+                state.message = None;
+            }
+            if state.format == format {
+                c.stroke(x, 151.0, 107.0, 25.0, 7.0, 1.0, theme::CYAN);
+            }
+        }
+        if state.format == OutputFormat::Jpeg {
+            c.text(
+                43.0,
+                200.0,
+                &format!("{} {}", crate::tr!("质量", "Quality"), state.quality),
+                11.0,
+                W::Regular,
+                theme::GRAY,
+                H::Left,
+            );
+            let r = c.hit_drag(132.0, 183.0, 244.0, 25.0, "image-quality");
+            if c.live && (r.clicked() || r.dragged()) {
+                if let Some(point) = r.interact_pointer_pos() {
+                    state.quality = (((c.to_local(point).x - 132.0) / 244.0 * 99.0).round() as i32
+                        + 1)
+                    .clamp(1, 100) as u8;
+                    state.preset = None;
+                    state.message = None;
+                }
+            }
+            c.fill(132.0, 194.0, 244.0, 3.0, 1.0, theme::DIM);
+            c.circle(
+                132.0 + (state.quality - 1) as f32 / 99.0 * 244.0,
+                195.5,
+                4.0,
+                theme::CYAN,
+            );
+        } else {
+            c.text(
+                43.0,
+                200.0,
+                crate::tr!("无损编码", "Lossless encoding"),
+                11.0,
+                W::Regular,
+                theme::GRAY,
+                H::Left,
+            );
+        }
+        c.text(
+            43.0,
+            228.0,
+            crate::tr!("最长边 · 仅缩小", "Max edge · only downscale"),
+            11.0,
+            W::Semibold,
+            theme::GRAY,
+            H::Left,
+        );
+        for (index, label) in [crate::tr!("原尺寸", "Original"), "1920", "1280", "640"]
+            .into_iter()
+            .enumerate()
+        {
+            let x = 43.0 + index as f32 * 85.0;
+            if button(c, x, 236.0, 78.0, label, ("image-max-edge", index), true) {
+                state.size_index = index;
+                state.preset = None;
+                state.message = None;
+            }
+            if state.size_index == index {
+                c.stroke(x, 236.0, 78.0, 25.0, 7.0, 1.0, theme::CYAN);
+            }
+        }
+        let dimensions = state.source.as_ref().map_or_else(
+            || {
+                crate::tr!(
+                    "导入图片后显示准确输出尺寸",
+                    "Import an image to see output dimensions"
+                )
+                .to_owned()
+            },
+            |source| {
+                format!(
+                    "{}：{}",
+                    crate::tr!("预计输出", "Output dimensions"),
+                    state.output_summary(source)
+                )
+            },
+        );
+        note(c, 285.0, &dimensions, theme::CYAN);
+        if primary_button(
+            c,
+            300.0,
+            crate::tr!("开始处理 · Ctrl+Enter", "Process · Ctrl+Enter"),
+            "image-process",
+            state.source.is_some() && state.loading.is_none(),
+        ) {
+            if let Err(error) = state.submit() {
+                state.message = Some(error);
+            }
+        }
+        note(
+            c,
+            336.0,
             state.message.as_deref().unwrap_or(crate::tr!(
-                "拖框打码 · 滚轮放大 · 右键拖动平移",
-                "Drag to redact · wheel to zoom · right-drag to pan"
+                "原文件保留 · 完成后显示实际文件大小",
+                "Original kept · actual file size shown after processing"
             )),
             theme::GRAY,
         );
@@ -812,23 +1216,53 @@ impl App {
 
     fn draw_image_jobs(&mut self, c: &Card) {
         let state = &mut self.image_tools;
-        note(
-            c,
-            78.0,
-            crate::tr!(
-                "后台串行处理，收起或切页后继续",
-                "Runs in background when collapsed or on another page"
-            ),
-            theme::GRAY,
-        );
+        for (index, filter) in JobFilter::ALL.into_iter().enumerate() {
+            let count = state
+                .rows
+                .iter()
+                .filter(|row| filter.accepts(&row.status))
+                .count();
+            let x = 43.0 + index as f32 * 85.0;
+            if button(
+                c,
+                x,
+                73.0,
+                78.0,
+                &format!("{} {count}", filter.label()),
+                ("image-jobs-filter", index),
+                true,
+            ) {
+                state.filter = filter;
+                state.first = 0;
+                state.message = None;
+            }
+            if state.filter == filter {
+                c.stroke(x, 73.0, 78.0, 25.0, 7.0, 1.0, theme::CYAN);
+            }
+        }
+        let visible: Vec<usize> = state
+            .rows
+            .iter()
+            .enumerate()
+            .filter_map(|(index, row)| state.filter.accepts(&row.status).then_some(index))
+            .collect();
+        let last_page = visible.len().saturating_sub(1) / 4 * 4;
+        state.first = state.first.min(last_page);
         let mut action = None;
-        for (offset, index) in (state.first..state.rows.len().min(state.first + 4)).enumerate() {
+        for (offset, &index) in visible.iter().skip(state.first).take(4).enumerate() {
+            let y = 104.0 + offset as f32 * 46.0;
+            if c.live
+                && c.painter
+                    .clip_rect()
+                    .contains_rect(c.rect(43.0, y, 333.0, 43.0))
+            {
+                state.rows[index].seen = true;
+            }
             let row = &state.rows[index];
-            let y = 88.0 + offset as f32 * 52.0;
-            c.fill(43.0, y, 333.0, 46.0, 6.0, Color32::from_white_alpha(12));
+            c.fill(43.0, y, 333.0, 43.0, 6.0, Color32::from_white_alpha(12));
             c.text(
                 51.0,
-                y + 15.0,
+                y + 13.0,
                 &c.fit(
                     &format!("#{} {}", row.id, row.name),
                     11.0,
@@ -838,6 +1272,15 @@ impl App {
                 11.0,
                 W::Semibold,
                 theme::WHITE,
+                H::Left,
+            );
+            c.text(
+                51.0,
+                y + 26.0,
+                &c.fit(&row.summary, 9.0, W::Regular, 245.0),
+                9.0,
+                W::Regular,
+                theme::GRAY,
                 H::Left,
             );
             let (label, color, button_label) = match &row.status {
@@ -891,15 +1334,15 @@ impl App {
             };
             c.text(
                 51.0,
-                y + 34.0,
-                &c.fit(&label, 10.0, W::Regular, 245.0),
-                10.0,
+                y + 38.0,
+                &c.fit(&label, 9.5, W::Regular, 245.0),
+                9.5,
                 W::Regular,
                 color,
                 H::Left,
             );
-            c.hit(49.0, y + 18.0, 245.0, 24.0, ("image-job-detail", row.id))
-                .on_hover_text(&label);
+            c.hit(49.0, y + 15.0, 245.0, 27.0, ("image-job-detail", row.id))
+                .on_hover_text(format!("{}\n{}", row.summary, label));
             if button(
                 c,
                 304.0,
@@ -912,14 +1355,18 @@ impl App {
                 action = Some(index);
             }
         }
-        if state.rows.is_empty() {
+        if visible.is_empty() {
             note(
                 c,
                 145.0,
-                crate::tr!(
-                    "编辑图片后点击“开始处理”创建任务",
-                    "Edit an image, then choose Process to create a job"
-                ),
+                if state.rows.is_empty() {
+                    crate::tr!(
+                        "编辑图片后点击“开始处理”创建任务",
+                        "Edit an image, then choose Process to create a job"
+                    )
+                } else {
+                    crate::tr!("当前分类没有任务", "No jobs in this category")
+                },
                 theme::GRAY,
             );
         }
@@ -932,12 +1379,14 @@ impl App {
                         state.rows.push(Row {
                             id: new,
                             name: state.rows[index].name.clone(),
+                            summary: state.rows[index].summary.clone(),
                             status: TaskStatus::Queued,
                             seen: false,
                             cancel_requested: false,
                         });
                         state.trim_rows();
-                        state.first = state.rows.len().saturating_sub(4);
+                        state.filter = JobFilter::All;
+                        state.first = state.rows.len().saturating_sub(1) / 4 * 4;
                     }
                     Err(error) => state.message = Some(error),
                 },
@@ -950,7 +1399,7 @@ impl App {
             c,
             43.0,
             300.0,
-            75.0,
+            61.0,
             crate::tr!("上一页", "Previous"),
             "image-jobs-prev",
             state.first > 0,
@@ -959,32 +1408,47 @@ impl App {
         }
         if button(
             c,
-            126.0,
+            112.0,
             300.0,
-            75.0,
+            61.0,
             crate::tr!("下一页", "Next"),
             "image-jobs-next",
-            state.first + 4 < state.rows.len(),
+            state.first + 4 < visible.len(),
         ) {
             state.first += 4;
         }
         if button(
             c,
-            209.0,
+            264.0,
             300.0,
-            167.0,
-            crate::tr!("清理已结束记录", "Clear finished jobs"),
+            112.0,
+            crate::tr!("清理已结束", "Clear finished"),
             "image-jobs-clear",
             state.rows.iter().any(|row| row.status.is_terminal()),
         ) {
             state.clear_finished();
         }
+        let from = if visible.is_empty() {
+            0
+        } else {
+            state.first + 1
+        };
+        let to = (state.first + 4).min(visible.len());
+        c.text(
+            218.5,
+            317.0,
+            &format!("{from}–{to} / {}", visible.len()),
+            9.5,
+            W::Regular,
+            theme::GRAY,
+            H::Center,
+        );
         note(
             c,
             336.0,
             state.message.as_deref().unwrap_or(crate::tr!(
-                "编码只显示阶段，不估算虚假百分比",
-                "Encoding shows its stage without an estimated percentage"
+                "后台串行处理，收起或切页后继续",
+                "Runs in background when collapsed or on another page"
             )),
             theme::GRAY,
         );
@@ -992,44 +1456,76 @@ impl App {
 
     fn draw_image_result(&mut self, c: &Card, cmds: &mut Vec<Cmd>) {
         let state = &mut self.image_tools;
+        if button(
+            c,
+            284.0,
+            71.0,
+            92.0,
+            crate::tr!("最新结果", "Latest result"),
+            "image-result-latest",
+            state.latest_output().is_some(),
+        ) {
+            state.select_latest_result();
+        }
         let Some((id, output)) = state.result.clone() else {
-            state.tab = Tab::Tasks;
+            note(
+                c,
+                146.0,
+                crate::tr!(
+                    "处理完成后，在这里预览和取用结果",
+                    "Finished images will be available here"
+                ),
+                theme::GRAY,
+            );
+            note(
+                c,
+                336.0,
+                crate::tr!(
+                    "先导入图片，选择预设后开始处理",
+                    "Import an image, choose a preset, then process"
+                ),
+                theme::GRAY,
+            );
             return;
         };
         if state.result_texture.is_none() {
             state.result_texture =
                 Some(texture(c.ui.ctx(), "image-output-preview", &output.preview));
         }
-        note(
-            c,
-            78.0,
-            &format!(
-                "#{} · {} · {} × {} · {}",
-                id,
-                output.format.label(),
-                output.width,
-                output.height,
-                bytes(output.size)
-            ),
-            theme::GRAY,
+        let metadata = format!(
+            "#{} · {} · {} × {} · {}",
+            id,
+            output.format.label(),
+            output.width,
+            output.height,
+            bytes(output.size)
         );
+        c.text(
+            43.0,
+            88.0,
+            &c.fit(&metadata, 10.0, W::Regular, 233.0),
+            10.0,
+            W::Regular,
+            theme::GRAY,
+            H::Left,
+        );
+        c.hit(43.0, 72.0, 233.0, 25.0, "image-result-metadata")
+            .on_hover_text(metadata);
         let width = output.preview.width() as f32;
         let height = output.preview.height() as f32;
-        let scale = (333.0 / width).min(142.0 / height);
+        let scale = (333.0 / width).min(120.0 / height);
         let size = Vec2::new(width, height) * scale;
-        let pos = Pos2::new(209.5, 155.0) - size / 2.0;
+        let pos = Pos2::new(209.5, 159.0) - size / 2.0;
         c.painter.image(
             state.result_texture.as_ref().unwrap().id(),
             c.rect(pos.x, pos.y, size.x, size.y),
             Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
             Color32::WHITE,
         );
-        note(c, 240.0, &filename(&output.path), theme::GRAY);
-        if button(
+        note(c, 232.0, &filename(&output.path), theme::GRAY);
+        if primary_button(
             c,
-            43.0,
-            254.0,
-            162.0,
+            239.0,
             crate::tr!("复制图片", "Copy image"),
             "image-result-copy",
             state.copy_rx.is_none(),
@@ -1038,9 +1534,9 @@ impl App {
         }
         if button(
             c,
-            214.0,
-            254.0,
-            162.0,
+            43.0,
+            270.0,
+            105.0,
             crate::tr!("打开结果", "Open result"),
             "image-result-open",
             true,
@@ -1049,9 +1545,9 @@ impl App {
         }
         if button(
             c,
-            43.0,
-            286.0,
-            162.0,
+            156.0,
+            270.0,
+            105.0,
             crate::tr!("定位文件", "Show in folder"),
             "image-result-reveal",
             true,
@@ -1060,9 +1556,9 @@ impl App {
         }
         if button(
             c,
-            214.0,
-            286.0,
-            162.0,
+            269.0,
+            270.0,
+            107.0,
             crate::tr!("继续编辑结果", "Edit result"),
             "image-result-edit",
             true,
@@ -1070,6 +1566,33 @@ impl App {
             if let Err(error) = state.load(output.path.clone()) {
                 state.message = Some(error);
             }
+        }
+        let drag = c
+            .hit_drag(43.0, 300.0, 333.0, 25.0, "image-result-drag")
+            .on_hover_text(crate::tr!(
+                "按住并拖到文件夹或接收文件的应用",
+                "Drag into a folder or an app that accepts files"
+            ))
+            .on_hover_cursor(egui::CursorIcon::Grab);
+        c.fill(
+            43.0,
+            300.0,
+            333.0,
+            25.0,
+            7.0,
+            Color32::from_white_alpha(if drag.hovered() { 32 } else { 18 }),
+        );
+        c.text(
+            209.5,
+            317.0,
+            crate::tr!("拖出结果", "Drag result out"),
+            11.0,
+            W::Semibold,
+            theme::WHITE,
+            H::Center,
+        );
+        if c.live && drag.drag_started() {
+            cmds.push(Cmd::DragFile(output.path.clone()));
         }
         note(
             c,
@@ -1112,4 +1635,54 @@ pub(crate) fn pixel_redaction(
         width: right - x,
         height: bottom - y,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_tools_latest_success_survives_history_eviction_and_old_selection() {
+        let output = |name: &str| OutputImage {
+            path: PathBuf::from(name),
+            width: 1,
+            height: 1,
+            format: OutputFormat::Png,
+            size: 4,
+            preview: Arc::new(image::RgbaImage::new(1, 1)),
+        };
+        let latest = output("latest.png");
+        let mut state = State {
+            latest_success: Some((2, latest.clone())),
+            result: Some((1, output("older.png"))),
+            ..Default::default()
+        };
+        state.rows.push(Row {
+            id: 2,
+            name: "latest".into(),
+            summary: String::new(),
+            status: TaskStatus::Success(TaskResult::Processed(latest.clone())),
+            seen: false,
+            cancel_requested: false,
+        });
+        for id in 3..=26 {
+            state.rows.push(Row {
+                id,
+                name: "cancelled".into(),
+                summary: String::new(),
+                status: TaskStatus::Cancelled,
+                seen: false,
+                cancel_requested: false,
+            });
+        }
+        state.trim_rows();
+        assert_eq!(state.rows.len(), MAX_ROWS);
+        assert!(state.rows.iter().all(|row| row.id != 2));
+        assert_eq!(state.latest_output().unwrap().path, latest.path);
+        assert!(state.select_latest_result());
+        assert_eq!(state.result.as_ref().unwrap().0, 2);
+        state.clear_finished();
+        assert!(state.rows.is_empty());
+        assert_eq!(state.latest_output().unwrap().path, latest.path);
+    }
 }

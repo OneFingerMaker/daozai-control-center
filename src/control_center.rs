@@ -384,7 +384,7 @@ impl App {
         };
         let response = button
             .hit(x - 11.0, y - 10.0, 22.0, 20.0, "control-center-shortcut")
-            .on_hover_text(crate::tr!("控制中心", "Control Center"))
+            .on_hover_text(crate::tr!("工作台", "Workbench"))
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         let (hover, _) = button.hover_t(&response);
         let ink = if self.control_center_open {
@@ -410,6 +410,7 @@ impl App {
     pub(crate) fn draw_control_center(&mut self, c: &Card, env: &Env, cmds: &mut Vec<Cmd>) {
         let view = self.controls.view;
         let title = match view {
+            View::Workbench => crate::tr!("工作台", "Workbench"),
             View::Home => crate::tr!("控制中心", "Control Center"),
             View::Displays => crate::tr!("屏幕亮度", "Display brightness"),
             View::Wifi => "Wi-Fi",
@@ -423,21 +424,35 @@ impl App {
         c.text(38.0, 25.0, title, 18.0, W::Bold, theme::WHITE, H::Left);
         let back = c
             .hit(9.0, 6.0, 26.0, 25.0, "control-center-back")
-            .on_hover_text(crate::tr!("返回原页面", "Back to previous page"));
+            .on_hover_text(if view == View::Images && self.image_tools.return_view == View::Home {
+                crate::tr!("返回控制中心", "Back to Control Center")
+            } else if view == View::Images || view == View::Home && self.workbench_return {
+                crate::tr!("返回工作台", "Back to Workbench")
+            } else if view == View::Home || view == View::Workbench {
+                crate::tr!("返回原页面", "Back to previous page")
+            } else if view == View::SystemMemory {
+                crate::tr!("返回内存清理", "Back to memory cleanup")
+            } else { crate::tr!("返回控制中心", "Back to Control Center") });
         paint::chevron(c, 21.0, 18.0, -1.0, 0.0, 0.0);
-        if back.clicked() {
-            self.controls.show(if view == View::SystemMemory {
+        if c.live && back.clicked() {
+            self.controls.show(if view == View::Images {
+                self.image_tools.return_view
+            } else if self.workbench_return && view == View::Home {
+                View::Workbench
+            } else if view == View::SystemMemory {
                 View::Memory
             } else {
                 View::Home
             });
-            if view == View::Home {
+            if view == View::Workbench || (view == View::Home && !self.workbench_return) {
                 self.control_center_open = false;
+                self.workbench_return = false;
             }
             return;
         }
         if view != View::Home {
             match view {
+                View::Workbench => self.draw_workbench(c, env, cmds),
                 View::Displays => self.control_displays(c, cmds),
                 View::Wifi => self.control_wifi(c, cmds),
                 View::Memory => self.control_memory(c, cmds),

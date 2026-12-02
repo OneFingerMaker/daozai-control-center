@@ -510,6 +510,7 @@ fn control_center_new_controls_fit_all_docks_and_render_device_previews() {
                     "control-center-exclude-capture",
                     "control-center-frame-rate",
                 ],
+                View::Workbench => &["workbench-images", "workbench-system-controls", "workbench-tasks"],
                 View::Displays => &["control-displays-refresh", "control-center-brightness"],
                 View::Wifi => &[
                     "control-wifi-location",

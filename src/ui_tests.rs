@@ -2,6 +2,8 @@
 use crate::app::{App, Env, Options, PH, PW, WIN_H, WIN_W};
 #[path="control_center_ui_tests.rs"]
 mod control_center;
+#[path="workbench_ui_tests.rs"]
+mod workbench;
 #[path="messenger/ui_tests.rs"]
 mod enterprise_messenger;
 #[path="calendar/ui_compatibility_tests.rs"]
