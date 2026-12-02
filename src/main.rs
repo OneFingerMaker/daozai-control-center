@@ -464,6 +464,7 @@ impl Shell {
             match e {
                 Event::OpenSettings=>self.app.open_settings(),
                 Event::OpenCalendar=>self.app.open_calendar(None),
+                Event::OpenWorkbench => self.app.show_workbench(),
                 Event::TogglePet => {
                     self.app.set_pet(!self.app.settings.pet);
                     self.app.say(if self.app.settings.pet { daozai::tr!("吉祥物已打开", "Mascot enabled") } else { daozai::tr!("吉祥物已关闭", "Mascot disabled") });

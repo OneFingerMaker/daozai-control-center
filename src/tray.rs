@@ -4,7 +4,7 @@
 //! - `uID=1`，`uFlags=NIF_MESSAGE|NIF_ICON|NIF_TIP`，回调 `WM_APP+9`，提示 `岛仔`；
 //! - 图标取 exe 内 `RT_GROUP_ICON #1`，按 `SM_CXSMICON` 走 `LoadImageW`；
 //! - 左键、右键都弹同一个菜单，没有双击分支；
-//! - 菜单固定中文，含设置入口，前三项每次打开现算勾选态；
+//! - 菜单跟随界面语言，含工作台与设置入口，前三项每次打开现算勾选态；
 //! - 弹菜单前 `SetForegroundWindow`，期间 `SetTimer(12, 16ms)`，收尾 `KillTimer` +
 //!   `PostMessage(WM_NULL)` + `DestroyMenu`；
 //! - `Exit` 先摘图标再 `ExitProcess`；`TaskbarCreated` 广播时重建图标。
@@ -48,7 +48,8 @@ const CMD_START: u32 = 2;
 const CMD_MASCOT: u32 = 3;
 const CMD_ABOUT: u32 = 4;
 const CMD_MINIMAL: u32 = 5;
-const CMD_SETTINGS:u32=6;
+const CMD_SETTINGS: u32 = 6;
+const CMD_WORKBENCH: u32 = 7;
 const TIMER_MENU: usize = 12;
 
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
@@ -64,9 +65,17 @@ pub struct State {
     pub minimal: bool,
 }
 
-/// 菜单顺序由项 ID 确定，显示文案跟随界面语言。
-fn labels() -> [&'static str; 6] {
-    [crate::tr!("开机启动", "Launch at startup"), crate::tr!("吉祥物", "Mascot"), crate::tr!("极简刘海", "Minimal notch"), crate::tr!("关于岛仔", "About Daozai"), crate::tr!("退出", "Quit"), crate::tr!("设置…", "Settings…")]
+/// 菜单文案跟随界面语言。
+fn labels() -> [&'static str; 7] {
+    [
+        crate::tr!("开机启动", "Launch at startup"),
+        crate::tr!("吉祥物", "Mascot"),
+        crate::tr!("极简刘海", "Minimal notch"),
+        crate::tr!("关于岛仔", "About Daozai"),
+        crate::tr!("退出", "Quit"),
+        crate::tr!("设置…", "Settings…"),
+        crate::tr!("打开工作台", "Open Workbench"),
+    ]
 }
 
 struct Ctx {
@@ -90,6 +99,7 @@ pub enum Event {
     TogglePet,
     OpenSettings,
     OpenCalendar,
+    OpenWorkbench,
     ToggleMinimal,
     SetAutostart(bool),
 }
@@ -203,6 +213,7 @@ fn popup_menu(state: State, autostart: AutostartState) -> windows::core::Result<
         append(check(state.pet), CMD_MASCOT, PCWSTR(wide[1].as_ptr()));
         append(check(state.minimal), CMD_MINIMAL, PCWSTR(wide[2].as_ptr()));
         append(MF_SEPARATOR, 0, PCWSTR::null());
+        append(MF_STRING, CMD_WORKBENCH, PCWSTR(wide[6].as_ptr()));
         append(MF_STRING, CMD_SETTINGS, PCWSTR(wide[5].as_ptr()));
         append(MF_STRING, CMD_ABOUT, PCWSTR(wide[3].as_ptr()));
         append(MF_STRING, CMD_EXIT, PCWSTR(wide[4].as_ptr()));
@@ -267,6 +278,17 @@ fn dump_menu(hwnd: HWND, ctx: &Ctx, menu: HMENU, autostart: AutostartState) {
     }
 }
 
+fn menu_event(cmd: u32, autostart: AutostartState) -> Option<Event> {
+    match cmd {
+        CMD_START => Some(Event::SetAutostart(autostart != AutostartState::On)),
+        CMD_MASCOT => Some(Event::TogglePet),
+        CMD_MINIMAL => Some(Event::ToggleMinimal),
+        CMD_WORKBENCH => Some(Event::OpenWorkbench),
+        CMD_SETTINGS => Some(Event::OpenSettings),
+        _ => None,
+    }
+}
+
 fn show_menu_at(hwnd: HWND, ctx: &Ctx, x: i32, y: i32) {
     let autostart = autostart_status();
     let Ok(menu) = popup_menu(ctx.state(), autostart) else { return };
@@ -290,23 +312,17 @@ fn show_menu_at(hwnd: HWND, ctx: &Ctx, x: i32, y: i32) {
         let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
         let _ = DestroyMenu(menu);
         match cmd {
-            CMD_START => {
-                let _ = ctx.tx.send(Event::SetAutostart(autostart != AutostartState::On));
-            }
-            CMD_MASCOT => {
-                let _ = ctx.tx.send(Event::TogglePet);
-            }
-            CMD_MINIMAL => {
-                let _ = ctx.tx.send(Event::ToggleMinimal);
-            }
-            CMD_SETTINGS => {let _=ctx.tx.send(Event::OpenSettings);}
             CMD_ABOUT => about(),
             CMD_EXIT => {
                 (ctx.before_exit)();
                 remove_icon(hwnd);
                 ExitProcess(0);
             }
-            _ => {}
+            _ => {
+                if let Some(event) = menu_event(cmd, autostart) {
+                    let _ = ctx.tx.send(event);
+                }
+            }
         }
     }
 }
@@ -727,10 +743,10 @@ mod tests {
         ] {
             let menu = popup_menu(state, autostart).expect("创建菜单");
             let items = menu_items(menu);
-            assert_eq!(items.len(), 7, "6 项 + 1 分隔线");
+            assert_eq!(items.len(), 8, "7 项 + 1 分隔线");
             assert!(items[3].2, "第 4 项是分隔线");
             let texts: Vec<_> = items.iter().filter(|i| !i.2).map(|i| i.0.as_str()).collect();
-            assert_eq!(texts, ["开机启动", "吉祥物", "极简刘海", "设置…", "关于岛仔", "退出"]);
+            assert_eq!(texts, ["开机启动", "吉祥物", "极简刘海", "打开工作台", "设置…", "关于岛仔", "退出"]);
             assert_eq!([items[0].1, items[1].1, items[2].1], want, "勾选态应与状态一致");
             unsafe {
                 let _ = DestroyMenu(menu);
@@ -744,11 +760,11 @@ mod tests {
 
     #[test]
     fn labels_follow_the_interface_language() {
-        assert_eq!(labels(), ["开机启动", "吉祥物", "极简刘海", "关于岛仔", "退出", "设置…"]);
+        assert_eq!(labels(), ["开机启动", "吉祥物", "极简刘海", "关于岛仔", "退出", "设置…", "打开工作台"]);
         crate::locale::set(crate::locale::Language::English);
         let english = labels();
         crate::locale::set(crate::locale::Language::Chinese);
-        assert_eq!(english, ["Launch at startup", "Mascot", "Minimal notch", "About Daozai", "Quit", "Settings…"]);
+        assert_eq!(english, ["Launch at startup", "Mascot", "Minimal notch", "About Daozai", "Quit", "Settings…", "Open Workbench"]);
     }
 
     #[test]
@@ -765,10 +781,21 @@ mod tests {
     }
 
     #[test]
+    fn workbench_menu_item_dispatches_distinct_command() {
+        let menu = popup_menu(State::default(), AutostartState::Off).unwrap();
+        let command = unsafe { GetMenuItemID(menu, 4) };
+        let settings = unsafe { GetMenuItemID(menu, 5) };
+        unsafe { let _ = DestroyMenu(menu); }
+        assert_eq!(command, CMD_WORKBENCH);
+        assert_eq!(menu_event(command, AutostartState::Off), Some(Event::OpenWorkbench));
+        assert_eq!(menu_event(settings, AutostartState::Off), Some(Event::OpenSettings));
+    }
+
+    #[test]
     fn menu_ids_match_original() {
         assert_eq!(
-            [CMD_EXIT, CMD_START, CMD_MASCOT, CMD_ABOUT, CMD_MINIMAL],
-            [1, 2, 3, 4, 5]
+            [CMD_EXIT, CMD_START, CMD_MASCOT, CMD_ABOUT, CMD_MINIMAL, CMD_SETTINGS],
+            [1, 2, 3, 4, 5, 6]
         );
     }
 }
