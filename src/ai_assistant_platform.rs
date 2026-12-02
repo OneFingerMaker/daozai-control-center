@@ -22,6 +22,8 @@ pub struct ExecutionContext {
     pub selected_image: Option<Arc<LoadedImage>>,
     pub selected_redactions: Vec<crate::image_tasks::Redaction>,
     pub allowed_display_ids: Vec<String>,
+    pub screen: Option<Arc<crate::ai_assistant_desktop::ScreenSnapshot>>,
+    pub desktop_required: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -68,6 +70,9 @@ pub struct Executor {
     events: mpsc::Receiver<Event>,
     event_sender: mpsc::Sender<Event>,
     active: Option<Arc<AtomicBool>>,
+    cancel: Arc<AtomicBool>,
+    desktop_armed: Arc<AtomicBool>,
+    desktop_released: Arc<AtomicBool>,
     ctx: egui::Context,
 }
 
@@ -79,6 +84,9 @@ impl Executor {
             events,
             event_sender,
             active: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+            desktop_armed: Arc::new(AtomicBool::new(false)),
+            desktop_released: Arc::new(AtomicBool::new(false)),
             ctx,
         }
     }
@@ -98,15 +106,39 @@ impl Executor {
             let (sender, receiver) = mpsc::sync_channel::<Job>(1);
             let events = self.event_sender.clone();
             let ctx = self.ctx.clone();
+            let armed = self.desktop_armed.clone();
+            let released = self.desktop_released.clone();
             std::thread::Builder::new()
                 .name("daozai-ai-tools".into())
                 .spawn(move || {
                     // Lazily created only for actual image work. All images for
                     // this session share the engine's bounded serial queue.
                     let mut images = None;
+                    let mut desktop = None;
                     while let Ok(job) = receiver.recv() {
                         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            execute(&job.dispatch.action, &job.context, &job.cancel, &mut images)
+                            if job.context.desktop_required && desktop.is_none() {
+                                let snapshot =
+                                    job.context.screen.clone().ok_or("本次计划没有选定截图")?;
+                                desktop = Some(crate::ai_assistant_desktop::InputSession::begin(
+                                    snapshot,
+                                    job.cancel.clone(),
+                                )?);
+                                armed.store(true, Ordering::Release);
+                                ctx.request_repaint();
+                            }
+                            if job.context.desktop_required {
+                                // Keep the registered stop key active while the host
+                                // applies its hidden overlay, before sending any input.
+                                wait_until_released(&released, &job.cancel)?;
+                            }
+                            execute(
+                                &job.dispatch.action,
+                                &job.context,
+                                &job.cancel,
+                                &mut images,
+                                &mut desktop,
+                            )
                         }))
                         .unwrap_or_else(|_| {
                             Err("执行意外中止，请核对实际状态；不会自动重试".into())
@@ -126,7 +158,7 @@ impl Executor {
                 .map_err(|error| format!("本地执行线程无法启动：{error}"))?;
             self.sender = Some(sender);
         }
-        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel = self.cancel.clone();
         self.sender
             .as_ref()
             .unwrap()
@@ -141,9 +173,18 @@ impl Executor {
     }
 
     pub fn cancel(&self) {
-        if let Some(cancel) = &self.active {
-            cancel.store(true, Ordering::Release);
-        }
+        self.cancel.store(true, Ordering::Release);
+    }
+
+    pub fn stop_requested(&self) -> bool {
+        self.cancel.load(Ordering::Acquire)
+    }
+
+    pub fn desktop_armed(&self) -> bool {
+        self.desktop_armed.load(Ordering::Acquire)
+    }
+    pub fn release_desktop_input(&self) {
+        self.desktop_released.store(true, Ordering::Release);
     }
 
     pub fn is_busy(&self) -> bool {
@@ -168,7 +209,42 @@ impl Drop for Executor {
     }
 }
 
+fn wait_until_released(released: &AtomicBool, cancel: &AtomicBool) -> Result<(), String> {
+    while !released.load(Ordering::Acquire) {
+        if cancel.load(Ordering::Acquire) {
+            return Err(CANCELLED.into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if cancel.load(Ordering::Acquire) {
+        Err(CANCELLED.into())
+    } else {
+        Ok(())
+    }
+}
+
 fn validate(action: &ToolAction, context: &ExecutionContext) -> Result<(), String> {
+    if action.is_desktop_input() {
+        let screen = context
+            .screen
+            .as_ref()
+            .ok_or("请先明确截取目标窗口并重新生成计划")?;
+        if !context.desktop_required {
+            return Err("当前批准的计划没有鼠标键盘操作权限".into());
+        }
+        let mut planning = crate::ai_assistant::PlanningContext::default();
+        planning.screen = Some(screen.context.clone());
+        return crate::ai_assistant::validate_plan(
+            &crate::ai_assistant::Plan {
+                summary: "执行前校验".into(),
+                steps: vec![crate::ai_assistant::Step {
+                    description: "执行已批准的操作".into(),
+                    action: action.clone(),
+                }],
+            },
+            &planning,
+        );
+    }
     match action {
         ToolAction::SetVolume { percent } | ToolAction::SetBrightness { percent, .. }
             if *percent > 100 =>
@@ -189,6 +265,7 @@ fn validate(action: &ToolAction, context: &ExecutionContext) -> Result<(), Strin
         | ToolAction::SetMute { .. }
         | ToolAction::SetBrightness { .. }
         | ToolAction::ProcessImage { .. } => Ok(()),
+        _ => Err("未开放的本机操作".into()),
     }
 }
 
@@ -197,11 +274,19 @@ fn execute(
     context: &ExecutionContext,
     cancel: &AtomicBool,
     images: &mut Option<ImageTasks>,
+    desktop: &mut Option<crate::ai_assistant_desktop::InputSession>,
 ) -> Result<ExecutionOutput, String> {
     if cancel.load(Ordering::Acquire) {
         return Err(CANCELLED.into());
     }
     validate(action, context)?;
+    if action.is_desktop_input() {
+        return desktop
+            .as_mut()
+            .ok_or("本机输入会话未启动")?
+            .execute(action)
+            .map(ExecutionOutput::message);
+    }
     match action {
         ToolAction::ReadStatus => read_status(),
         ToolAction::SetVolume { percent } => set_volume(*percent),
@@ -247,6 +332,7 @@ fn execute(
                 target.label()
             )))
         }
+        _ => Err("未开放的本机操作".into()),
     }
 }
 
@@ -515,6 +601,28 @@ fn launch(_target: TrustedTarget) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_hidden_barrier_waits_for_host_and_stays_cancellable() {
+        let released = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let completed = Arc::new(AtomicBool::new(false));
+        let (r, c, done) = (released.clone(), cancel.clone(), completed.clone());
+        let worker = std::thread::spawn(move || {
+            let result = wait_until_released(&r, &c);
+            done.store(true, Ordering::Release);
+            result
+        });
+        std::thread::sleep(Duration::from_millis(25));
+        assert!(
+            !completed.load(Ordering::Acquire),
+            "a stalled host cannot release input"
+        );
+        cancel.store(true, Ordering::Release);
+        assert!(worker.join().unwrap().is_err());
+        assert!(wait_until_released(&AtomicBool::new(true), &AtomicBool::new(false)).is_ok());
+        assert!(wait_until_released(&AtomicBool::new(true), &AtomicBool::new(true)).is_err());
+    }
     use crate::ai_assistant::PlanRevision;
     use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -686,6 +794,7 @@ mod tests {
             &context,
             &AtomicBool::new(false),
             &mut Some(tasks),
+            &mut None,
         )
         .unwrap();
         let output = image::open(result.output_file.unwrap())
@@ -762,6 +871,7 @@ mod tests {
                 &action,
                 &ExecutionContext::default(),
                 &AtomicBool::new(false),
+                &mut None,
                 &mut None
             )
             .unwrap_err()
