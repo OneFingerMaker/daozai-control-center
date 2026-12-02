@@ -144,7 +144,7 @@ cargo test --locked --all-targets --features record,sdk-js,sdk-material --target
 
 完整 Windows 安装包需包含无线电量增强组件，相关目录见[开发指南](CONTRIBUTING.md)，打包逻辑见[打包脚本](scripts/package.ps1)。本地检查和交叉编译不能替代 Windows 真机的显示器、Wi-Fi、管理员授权、拖放与粘贴验收。
 
-**发布规则：** Actions 当前保持停用，提交、推送或修改文档都不会启动安装包构建发布。每次出包均需获得用户对本次的明确确认，再运行手动流程；执行结束后重新停用。分支与协作约定见 [AGENTS.md](AGENTS.md)。
+**发布规则：** Actions 当前保持停用，提交、推送或修改文档都不会启动安装包构建发布。每次出包均需获得用户对本次的明确确认，再从 `main` 手动运行发布流程。执行结束后重新停用。分支与协作约定见 [AGENTS.md](AGENTS.md)。
 
 ## 项目来源与致谢
 
