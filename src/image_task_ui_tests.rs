@@ -104,7 +104,7 @@ fn named_texture(h: &H, name: &str) -> egui::TextureId {
         .unwrap_or_else(|| panic!("missing actual image texture: {name}"))
 }
 
-fn optional_preview(h: &H, name: &str, output: Option<&OutputImage>) {
+pub(super) fn optional_preview(h: &H, name: &str, output: Option<&OutputImage>) {
     let Some(directory) = std::env::var_os("DAOZAI_IMAGE_PREVIEW_DIR") else {
         return;
     };
@@ -122,24 +122,39 @@ fn optional_preview(h: &H, name: &str, output: Option<&OutputImage>) {
             egui::TextureOptions::LINEAR,
         ),
     ));
-    let source = &h.app.image_tools.source.as_ref().unwrap().preview;
-    textures.set.push((
-        named_texture(h, "image-source-preview"),
-        egui::epaint::ImageDelta::full(
-            egui::ColorImage::from_rgba_unmultiplied(
-                [source.width() as usize, source.height() as usize],
-                source.as_raw(),
+    if let Some(source) = h
+        .app
+        .image_tools
+        .source
+        .as_ref()
+        .map(|source| &source.preview)
+    {
+        textures.set.push((
+            named_texture(h, "image-source-preview"),
+            egui::epaint::ImageDelta::full(
+                egui::ColorImage::from_rgba_unmultiplied(
+                    [source.width() as usize, source.height() as usize],
+                    source.as_raw(),
+                ),
+                egui::TextureOptions::LINEAR,
             ),
-            egui::TextureOptions::LINEAR,
-        ),
-    ));
-    textures.set.push((
-        named_texture(h, "image-redaction-ink"),
-        egui::epaint::ImageDelta::full(
-            egui::ColorImage::new([1, 1], egui::Color32::BLACK),
-            egui::TextureOptions::NEAREST,
-        ),
-    ));
+        ));
+    }
+    if let Some(mask) = h
+        .ctx
+        .tex_manager()
+        .read()
+        .allocated()
+        .find_map(|(id, metadata)| (metadata.name == "image-redaction-ink").then_some(*id))
+    {
+        textures.set.push((
+            mask,
+            egui::epaint::ImageDelta::full(
+                egui::ColorImage::new([1, 1], egui::Color32::BLACK),
+                egui::TextureOptions::NEAREST,
+            ),
+        ));
+    }
     if let Some(output) = output {
         let pixels = &output.preview;
         textures.set.push((
@@ -255,9 +270,9 @@ fn image_tools_redacts_real_pixels_encodes_webp_and_runs_result_actions() {
     let (path, original_pixels, original_bytes) = fixture();
     drop_into_editor(&mut h, path.clone());
     let preview = canvas(&h);
-    // The 2:1 image fits the canvas height. Use subpixel bounds so outward
+    // Fit the image on both axes. Use subpixel bounds so outward
     // rounding is unambiguous even when the island animation settles.
-    let scale = preview.height() / 48.0;
+    let scale = (preview.width() / 96.0).min(preview.height() / 48.0);
     let origin = preview.center() - Vec2::new(96.0, 48.0) * scale / 2.0;
     drag(
         &mut h,
@@ -273,6 +288,7 @@ fn image_tools_redacts_real_pixels_encodes_webp_and_runs_result_actions() {
     assert_eq!(h.app.image_tools.redactions, vec![mask]);
     h.frame(vec![]);
     optional_preview(&h, "image-editor-redacted", None);
+    click_control(&mut h, "image-tab-export");
     click_control(&mut h, ("image-format", 2usize));
     assert_eq!(h.app.image_tools.format, OutputFormat::WebP);
     click_control(&mut h, "image-process");
@@ -495,7 +511,7 @@ fn image_tools_zoom_reverse_and_outside_drags_map_to_original_pixels() {
         h.app.image_drop_active(),
         "zooming the editor must not navigate away"
     );
-    let scale = preview.height() / 48.0 * 2.0;
+    let scale = (preview.width() / 96.0).min(preview.height() / 48.0) * 2.0;
     let origin = preview.center() - Vec2::new(96.0, 48.0) * scale / 2.0;
     drag(
         &mut h,
@@ -515,7 +531,7 @@ fn image_tools_zoom_reverse_and_outside_drags_map_to_original_pixels() {
     assert!(h.app.image_tools.redactions.is_empty());
     click_control(&mut h, "image-fit");
     let preview = canvas(&h);
-    let scale = preview.height() / 48.0;
+    let scale = (preview.width() / 96.0).min(preview.height() / 48.0);
     let origin = preview.center() - Vec2::new(96.0, 48.0) * scale / 2.0;
     drag(
         &mut h,
@@ -629,6 +645,213 @@ fn image_tools_background_jobs_finish_after_navigation_and_badges_work_on_every_
         assert!(matches!(h.app.image_tools.tab, Tab::Tasks));
         assert_eq!(h.app.page(), WEATHER_PAGE);
         assert_eq!(h.app.settings.resident_order, order);
+        // Opening a panel no longer marks clipped or hidden rows as read.
+        // Let the real card expand until this row is fully visible.
+        for _ in 0..75 {
+            super::frame_control_draw(&mut h, Some(point), vec![]);
+        }
         assert!(h.app.image_tools.rows[0].seen);
     }
+}
+
+#[test]
+fn image_tools_presets_produce_real_formats_and_exact_downscaled_dimensions() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    h.app.settings.pet = false;
+    let path = crate::model::config_dir().join("宽图预设原件.png");
+    let pixels = image::RgbaImage::from_fn(3000, 60, |x, y| {
+        image::Rgba([(x % 255) as u8, y as u8, 80, 255])
+    });
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    pixels.save(&path).unwrap();
+    let original = std::fs::read(&path).unwrap();
+    drop_into_editor(&mut h, path.clone());
+    assert!((canvas(&h).height() - 160.0).abs() < 0.1);
+    for (preset, format, dimensions) in [
+        (0usize, OutputFormat::Png, (3000, 60)),
+        (1usize, OutputFormat::Jpeg, (1920, 38)),
+        (2usize, OutputFormat::WebP, (1280, 25)),
+    ] {
+        click_control(&mut h, "image-tab-editor");
+        click_control(&mut h, ("image-preset", preset));
+        assert_eq!(h.app.image_tools.format, format);
+        assert_eq!(h.app.image_tools.quality, 80);
+        click_control(&mut h, "image-tab-export");
+        h.frame(vec![]);
+        let expected = format!("{} × {}", dimensions.0, dimensions.1);
+        assert!(h.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().contains(&expected))
+        }), "export must predict the encoder dimensions");
+        click_control(&mut h, "image-process");
+        let index = h.app.image_tools.rows.len() - 1;
+        wait_for(&mut h, "preset output", |h| {
+            h.app.image_tools.rows[index].status.is_terminal()
+        });
+        let TaskStatus::Success(TaskResult::Processed(output)) =
+            &h.app.image_tools.rows[index].status
+        else {
+            panic!("preset output failed");
+        };
+        assert_eq!(output.format, format);
+        assert_eq!((output.width, output.height), dimensions);
+        assert_eq!(
+            image::open(&output.path).unwrap().to_rgba8().dimensions(),
+            dimensions
+        );
+        assert!(h.app.image_tools.rows[index].summary.contains(&expected));
+    }
+    assert_eq!(std::fs::read(path).unwrap(), original);
+    click_control(&mut h, "image-tab-export");
+    click_control(&mut h, ("image-max-edge", 3usize));
+    h.frame(vec![]);
+    assert!(h.shapes.iter().any(|shape| {
+        matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().contains("自定义"))
+    }));
+    assert!(
+        h.app.image_tools.rows[2].summary.contains("1280 × 25"),
+        "submitted parameters stay frozen"
+    );
+}
+
+#[test]
+fn image_tools_filters_use_task_identity_and_keep_latest_result_after_history_clear() {
+    use crate::image_task_ui::Row;
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    h.app.settings.pet = false;
+    let (path, _, _) = fixture();
+    drop_into_editor(&mut h, path);
+    click_control(&mut h, "image-process");
+    let output = finished_output(&mut h);
+    h.app.image_tools.tab = Tab::Editor;
+    h.app.image_tools.rows = (0..7)
+        .map(|index| Row {
+            id: 100 + index,
+            name: format!("任务 {index}"),
+            summary: "PNG · 96 × 48".into(),
+            status: if index == 6 {
+                TaskStatus::Cancelled
+            } else if index == 5 {
+                TaskStatus::Failed("synthetic failure".into())
+            } else {
+                TaskStatus::Success(TaskResult::Processed(output.clone()))
+            },
+            seen: false,
+            cancel_requested: false,
+        })
+        .collect();
+    h.frame(vec![]);
+    click_control(&mut h, "image-tab-tasks");
+    h.frame(vec![]);
+    assert!(h.app.image_tools.rows[..4].iter().all(|row| row.seen));
+    assert!(
+        h.app.image_tools.rows[4..].iter().all(|row| !row.seen),
+        "off-page tasks stay unread"
+    );
+    click_control(&mut h, ("image-jobs-filter", 3usize));
+    h.frame(vec![]);
+    assert!(
+        !h.app.image_tools.rows[4].seen,
+        "filtered-out tasks stay unread"
+    );
+    assert!(h.app.image_tools.rows[5..].iter().all(|row| row.seen));
+    click_control(&mut h, ("image-jobs-filter", 2usize));
+    click_control(&mut h, "image-jobs-next");
+    h.frame(vec![]);
+    assert!(h.app.image_tools.rows[4].seen);
+    click_control(&mut h, ("image-job-action", 104u64));
+    h.frame(vec![]);
+    assert!(h.app.image_tools.tab == Tab::Result);
+    assert!(h.shapes.iter().any(|shape| {
+        matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().starts_with("#104"))
+    }), "filtered actions must keep the original task id");
+    click_control(&mut h, "image-tab-tasks");
+    click_control(&mut h, "image-jobs-clear");
+    assert!(h.app.image_tools.rows.is_empty());
+    assert!(output.path.exists());
+    h.app.show_workbench();
+    h.hover(H::local(200.0, 60.0), 0.5);
+    click_control(&mut h, "workbench-latest-result");
+    h.frame(vec![]);
+    assert!(h.app.image_tools.tab == Tab::Result);
+    h.cmds.clear();
+    let drag_rect = h
+        .ctx
+        .read_response(Id::new(("card-drag", true, "image-result-drag")))
+        .unwrap()
+        .rect;
+    drag(
+        &mut h,
+        drag_rect.center(),
+        drag_rect.center() + Vec2::new(12.0, 0.0),
+    );
+    assert!(
+        h.cmds.contains(&Cmd::DragFile(output.path)),
+        "drag delivers the actual output file"
+    );
+}
+
+#[test]
+fn image_tools_keyboard_actions_stay_scoped_to_the_editor_without_dialogs() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    h.app.settings.pet = false;
+    let (path, _, _) = fixture();
+    drop_into_editor(&mut h, path);
+    let mask = Redaction {
+        x: 1,
+        y: 1,
+        width: 4,
+        height: 4,
+    };
+    h.app.image_tools.redactions = vec![mask, mask];
+    let key = |key| Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers {
+            ctrl: true,
+            ..Default::default()
+        },
+    };
+    assert!(
+        h.cmds.contains(&Cmd::Focus),
+        "explicit import requests a local keyboard session"
+    );
+    h.app.show_image_tools();
+    h.hover(H::local(200.0, 60.0), 0.2);
+    h.cmds.clear();
+    h.frame(vec![key(egui::Key::Z), key(egui::Key::Enter)]);
+    assert_eq!(
+        h.app.image_tools.redactions,
+        vec![mask, mask],
+        "hovering alone must not start a keyboard session"
+    );
+    assert!(h.app.image_tools.rows.is_empty());
+    assert!(!h.cmds.contains(&Cmd::Focus));
+    h.click(canvas(&h).center());
+    assert!(
+        h.cmds.contains(&Cmd::Focus),
+        "an explicit workspace click requests native focus"
+    );
+    assert!(h.app.is_editing());
+    h.frame(vec![key(egui::Key::Z)]);
+    assert_eq!(h.app.image_tools.redactions, vec![mask]);
+    h.app.settings_open = true;
+    h.frame(vec![key(egui::Key::Enter)]);
+    assert!(h.app.image_tools.rows.is_empty());
+    h.app.settings_open = false;
+    h.app.show_page(WEATHER_PAGE);
+    h.frame(vec![key(egui::Key::Z), key(egui::Key::Enter)]);
+    assert_eq!(h.app.image_tools.redactions, vec![mask]);
+    assert!(h.app.image_tools.rows.is_empty());
+    h.app.show_image_tools();
+    h.hover(H::local(200.0, 60.0), 0.5);
+    h.click(canvas(&h).center());
+    h.frame(vec![key(egui::Key::Enter)]);
+    assert_eq!(h.app.image_tools.rows.len(), 1);
+    assert!(h.app.image_tools.tab == Tab::Tasks);
+    finished_output(&mut h);
 }

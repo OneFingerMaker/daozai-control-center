@@ -651,7 +651,7 @@ fn make_preview(pixels: &RgbaImage) -> RgbaImage {
     }
 }
 
-fn fit_dimensions(width: u32, height: u32, max_edge: u32) -> (u32, u32) {
+pub(crate) fn fit_dimensions(width: u32, height: u32, max_edge: u32) -> (u32, u32) {
     let longest = width.max(height);
     if longest <= max_edge {
         return (width, height);

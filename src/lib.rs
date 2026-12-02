@@ -51,6 +51,7 @@ pub mod clipboard;
 pub mod image_tasks;
 pub mod image_task_platform;
 mod image_task_ui;
+mod workbench_ui;
 pub mod side_dock;
 mod task_picker;
 pub mod model;
