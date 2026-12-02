@@ -2,9 +2,9 @@
 
 登录 GitHub 后，在 [本仓库 Releases](https://github.com/OneFingerMaker/daozai-control-center/releases) 打开最新的“Windows 测试版”，下载 `Daozai-Setup-…-x64.exe` 安装，也可下载 ZIP 免安装使用。安装前退出正在运行的岛仔；安装沿用现有岛仔的安装位置和配置，升级和卸载保留用户数据。测试版未做代码签名，Windows 可能显示发布者未知。
 
-推送到 `test/acceptance` 后，GitHub Actions 自动执行 Windows 测试、构建带无线电量组件的安装包、检查真实安装/卸载与诊断入口，再发布预发布版本。也可在 [Actions](https://github.com/OneFingerMaker/daozai-control-center/actions/workflows/ci.yml) 选择 `test/acceptance` 并点击 **Run workflow** 手动出包。`main` 和拉取请求执行检查；发布权限仅用于本仓库验收分支。失败的检查不会发布可下载的新测试版。
+构建和发布须先得到用户明确确认，推送或拉取请求不自动触发此验收分支的流程。工作流目前保持停用；收到确认后才启用，在 [Actions](https://github.com/OneFingerMaker/daozai-control-center/actions/workflows/ci.yml) 选择 `test/acceptance`，勾选“已确认构建并发布 Windows 测试安装包”并点击 **Run workflow**。确认开关默认关闭，未勾选时不会执行测试、构建或发布。确认执行后，流程会构建带无线电量组件的安装包，验证真实安装/卸载和诊断入口，全部通过后再发布测试版。发布权限仅用于本仓库验收分支；本次流程结束后再次停用工作流。
 
-每个成功构建保留独立版本，附安装 EXE、免安装 ZIP、`SHA256SUMS.txt` 和源码提交信息。测试版以 `scripts/package.ps1 -Preview` 构建，关闭上游正式版的启动自动更新检查；后续测试版请从本仓库 Releases 下载。需要回退时下载上一份测试版并安装；停止自动出包可在 Actions 页面禁用该工作流。
+每个成功构建保留独立版本，附安装 EXE、免安装 ZIP、`SHA256SUMS.txt` 和源码提交信息。测试版以 `scripts/package.ps1 -Preview` 构建，关闭上游正式版的启动自动更新检查；后续测试版请从本仓库 Releases 下载。需要回退时下载上一份测试版并安装。当前已发布的测试版继续保留。
 
 ## 控制中心二次开发分支
 

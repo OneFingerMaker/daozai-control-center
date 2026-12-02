@@ -1,9 +1,12 @@
-name: Windows 检查与测试版发布
+name: Windows 手动检查与测试版发布
 on:
-  push:
-    branches: [main, test/acceptance]
-  pull_request:
   workflow_dispatch:
+    inputs:
+      confirm_build:
+        description: 已确认构建并发布 Windows 测试安装包
+        required: true
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -11,6 +14,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   test:
+    if: github.event_name == 'workflow_dispatch' && inputs.confirm_build
     runs-on: windows-latest
     timeout-minutes: 90
     env:
@@ -81,6 +85,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   installer:
+    if: github.event_name == 'workflow_dispatch' && inputs.confirm_build
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -97,7 +102,7 @@ jobs:
   publish:
     name: 发布 Windows 测试版
     needs: [test, installer]
-    if: github.repository == 'OneFingerMaker/daozai-control-center' && github.ref == 'refs/heads/test/acceptance' && github.event_name != 'pull_request'
+    if: github.repository == 'OneFingerMaker/daozai-control-center' && github.ref == 'refs/heads/test/acceptance' && github.event_name == 'workflow_dispatch' && inputs.confirm_build
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
