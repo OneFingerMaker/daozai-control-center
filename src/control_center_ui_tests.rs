@@ -221,6 +221,47 @@ fn control_center_memory_trims_only_explicitly_selected_process_identities() {
 }
 
 #[test]
+fn control_center_system_cleanup_requires_explicit_click_and_keeps_original_navigation() {
+    use crate::system_controls::admin_memory::Selection;
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    devices(&mut h);
+    h.app.show_page(crate::app::TODO_PAGE);
+    let original = h.app.page();
+    h.app.show_control_center();
+    h.hover(H::local(150.0, 60.0), 1.0);
+    click_control(&mut h, "control-center-memory");
+    h.frame(vec![]);
+    h.cmds.clear();
+    click_control(&mut h, "control-memory-system");
+    assert_eq!(h.app.controls.view, View::SystemMemory);
+    assert!(h
+        .cmds
+        .iter()
+        .all(|cmd| !matches!(cmd, Cmd::Control(Action::SystemTrim(_)))));
+    h.frame(vec![]);
+    for (id, selection) in [
+        ("control-system-cache", Selection::Cache),
+        ("control-system-standby", Selection::Standby),
+        ("control-system-both", Selection::Both),
+    ] {
+        h.cmds.clear();
+        click_control(&mut h, id);
+        assert!(h
+            .cmds
+            .contains(&Cmd::Control(Action::SystemTrim(selection))));
+    }
+    h.app.controls.busy[2] = true;
+    h.cmds.clear();
+    click_control(&mut h, "control-system-both");
+    assert!(h.cmds.is_empty());
+    click_control(&mut h, "control-center-back");
+    assert_eq!(h.app.controls.view, View::Memory);
+    assert_eq!(h.app.page(), original);
+    assert!(h.app.control_center_open);
+}
+
+#[test]
 fn control_center_new_controls_fit_all_docks_and_render_device_previews() {
     use crate::model::Dock;
     use eframe::egui::Id;
@@ -230,7 +271,13 @@ fn control_center_new_controls_fit_all_docks_and_render_device_previews() {
         devices(&mut h);
         h.app.settings.dock = dock;
         h.app.show_control_center();
-        for view in [View::Home, View::Displays, View::Wifi, View::Memory] {
+        for view in [
+            View::Home,
+            View::Displays,
+            View::Wifi,
+            View::Memory,
+            View::SystemMemory,
+        ] {
             h.app.controls.show(view);
             for _ in 0..90 {
                 super::frame_control_draw(&mut h, None, vec![]);
@@ -248,7 +295,17 @@ fn control_center_new_controls_fit_all_docks_and_render_device_previews() {
                     "control-wifi-settings",
                     "control-wifi-scan",
                 ],
-                View::Memory => &["control-memory-trim", "control-memory-refresh"],
+                View::Memory => &[
+                    "control-memory-trim",
+                    "control-memory-refresh",
+                    "control-memory-system",
+                ],
+                View::SystemMemory => &[
+                    "control-system-cache",
+                    "control-system-standby",
+                    "control-system-both",
+                    "control-system-refresh",
+                ],
                 View::Metrics => &[],
             };
             for &id in ids {
@@ -280,6 +337,7 @@ fn control_center_new_controls_fit_all_docks_and_render_device_previews() {
             ("displays", View::Displays),
             ("wifi", View::Wifi),
             ("memory", View::Memory),
+            ("system-memory", View::SystemMemory),
         ] {
             let mut h = H::new();
             devices(&mut h);
@@ -288,6 +346,15 @@ fn control_center_new_controls_fit_all_docks_and_render_device_previews() {
             h.app.volume_ui = Some((64, false));
             if view == View::Wifi {
                 h.app.controls.network = Some(h.app.controls.wifi.networks[0].clone());
+            }
+            if view == View::SystemMemory {
+                use crate::system_controls::admin_memory::{Outcome, Report};
+                h.app.controls.system_trim = Some(Report {
+                    cache: Outcome::Success,
+                    standby: Outcome::Success,
+                    available_before: Some(6 * 1024 * 1024 * 1024),
+                    available_after: Some(7 * 1024 * 1024 * 1024),
+                });
             }
             let mut raster = super::feature_raster();
             super::shoot_feature(

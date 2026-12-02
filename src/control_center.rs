@@ -100,6 +100,7 @@ impl App {
             View::Displays => crate::tr!("屏幕亮度", "Display brightness"),
             View::Wifi => "Wi-Fi",
             View::Memory => crate::tr!("内存清理", "Memory cleanup"),
+            View::SystemMemory => crate::tr!("系统级清理", "System trim"),
             View::Metrics => crate::tr!("性能曲线", "Performance charts"),
         };
         c.text(38.0, 25.0, title, 18.0, W::Bold, theme::WHITE, H::Left);
@@ -108,7 +109,11 @@ impl App {
             .on_hover_text(crate::tr!("返回原页面", "Back to previous page"));
         paint::chevron(c, 21.0, 18.0, -1.0, 0.0, 0.0);
         if back.clicked() {
-            self.controls.show(View::Home);
+            self.controls.show(if view == View::SystemMemory {
+                View::Memory
+            } else {
+                View::Home
+            });
             if view == View::Home {
                 self.control_center_open = false;
             }
@@ -119,6 +124,7 @@ impl App {
                 View::Displays => self.control_displays(c, cmds),
                 View::Wifi => self.control_wifi(c, cmds),
                 View::Memory => self.control_memory(c, cmds),
+                View::SystemMemory => self.control_system_memory(c, cmds),
                 View::Metrics => self.control_metrics(c),
                 _ => {}
             }
@@ -855,6 +861,17 @@ impl App {
             cmds.push(Cmd::Control(Action::Memory));
         }
         let max = s.memory.processes.len().saturating_sub(5);
+        if button(
+            c,
+            43.0,
+            225.0,
+            176.0,
+            crate::tr!("系统级清理（管理员）", "System cleanup (admin)"),
+            "control-memory-system",
+            !s.busy[2],
+        ) {
+            self.controls.show(View::SystemMemory);
+        }
         self.control_pages(c, 225.0, max);
         for (i, p) in self
             .controls
@@ -968,6 +985,130 @@ impl App {
         }
         if self.controls.busy[2] || self.controls.errors[2].is_some() {
             status(c, &self.controls, 2);
+        }
+    }
+
+    fn control_system_memory(&mut self, c: &Card, cmds: &mut Vec<Cmd>) {
+        use sys::admin_memory::{Outcome, Selection};
+        let s = &self.controls;
+        line(
+            c,
+            57.0,
+            &format!(
+                "{} {} / {}",
+                crate::tr!("系统可用", "Available"),
+                sys::mib(s.memory.available),
+                sys::mib(s.memory.total)
+            ),
+            theme::GRAY,
+        );
+        for (y, selection, label, id) in [
+            (
+                70.0,
+                Selection::Cache,
+                crate::tr!("清理系统文件缓存", "Trim system file cache"),
+                "control-system-cache",
+            ),
+            (
+                105.0,
+                Selection::Standby,
+                crate::tr!("清理待机内存", "Purge standby memory"),
+                "control-system-standby",
+            ),
+            (
+                140.0,
+                Selection::Both,
+                crate::tr!("清理以上两项", "Clean both"),
+                "control-system-both",
+            ),
+        ] {
+            if button(c, 43.0, y, 333.0, label, id, !s.busy[2]) {
+                cmds.push(Cmd::Control(Action::SystemTrim(selection)));
+            }
+        }
+        line(
+            c,
+            188.0,
+            crate::tr!(
+                "点击后请求管理员授权，仅执行本次清理",
+                "Click to approve a one-time administrator operation"
+            ),
+            theme::GRAY,
+        );
+        line(
+            c,
+            205.0,
+            crate::tr!(
+                "缓存会重新建立，随后打开应用可能稍慢",
+                "Caches rebuild; the next app access may be slower"
+            ),
+            theme::GRAY,
+        );
+        line(
+            c,
+            222.0,
+            crate::tr!(
+                "待机内存已计入可用内存，清理后未必增加",
+                "Standby is already available; the value may not rise"
+            ),
+            theme::GRAY,
+        );
+        if let Some(report) = s
+            .system_trim
+            .as_ref()
+            .filter(|_| !s.busy[2] && s.errors[2].is_none())
+        {
+            for (y, label, outcome) in [
+                (251.0, crate::tr!("系统缓存", "File cache"), report.cache),
+                (269.0, crate::tr!("待机内存", "Standby"), report.standby),
+            ] {
+                line(
+                    c,
+                    y,
+                    &format!("{label}：{}", outcome.label()),
+                    if outcome == Outcome::Success {
+                        theme::CYAN
+                    } else {
+                        theme::GRAY
+                    },
+                );
+            }
+            let amount = |value: Option<u64>| value.map(sys::mib).unwrap_or_else(|| "—".into());
+            line(
+                c,
+                290.0,
+                &format!(
+                    "{} {} → {}",
+                    crate::tr!("请求前 / 完成后可用", "Available before request / after"),
+                    amount(report.available_before),
+                    amount(report.available_after)
+                ),
+                theme::GRAY,
+            );
+        }
+        if button(
+            c,
+            43.0,
+            300.0,
+            130.0,
+            crate::tr!("刷新内存", "Refresh memory"),
+            "control-system-refresh",
+            !s.busy[2],
+        ) {
+            cmds.push(Cmd::Control(Action::Memory));
+        }
+        if s.busy[2] {
+            line(
+                c,
+                248.0,
+                crate::tr!(
+                    "等待管理员确认或正在清理…",
+                    "Waiting for approval or cleaning…"
+                ),
+                theme::CYAN,
+            );
+        } else if let Some(error) = &s.errors[2] {
+            line(c, 251.0, error, theme::RED);
         }
     }
 }

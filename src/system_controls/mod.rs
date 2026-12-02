@@ -5,6 +5,7 @@ use std::{
     sync::mpsc::{self, Receiver, SyncSender},
 };
 
+pub mod admin_memory;
 mod brightness;
 mod memory;
 mod wifi;
@@ -18,6 +19,7 @@ pub enum View {
     Displays,
     Wifi,
     Memory,
+    SystemMemory,
     Metrics,
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -94,6 +96,7 @@ pub enum Action {
     WifiDisconnect(String),
     Memory,
     Trim(Vec<Target>),
+    SystemTrim(admin_memory::Selection),
 }
 // Wi-Fi 密码不会随命令调试输出或诊断日志泄露。
 impl std::fmt::Debug for Action {
@@ -115,6 +118,7 @@ impl std::fmt::Debug for Action {
             Self::WifiScan(id) => f.debug_tuple("WifiScan").field(id).finish(),
             Self::WifiDisconnect(id) => f.debug_tuple("WifiDisconnect").field(id).finish(),
             Self::Trim(targets) => f.debug_tuple("Trim").field(targets).finish(),
+            Self::SystemTrim(selection) => f.debug_tuple("SystemTrim").field(selection).finish(),
             other => f.write_str(match other {
                 Self::Displays => "Displays",
                 Self::WifiRead => "WifiRead",
@@ -127,7 +131,7 @@ impl Action {
     pub fn lane(&self) -> usize {
         match self {
             Self::Displays | Self::Brightness { .. } => 0,
-            Self::Memory | Self::Trim(_) => 2,
+            Self::Memory | Self::Trim(_) | Self::SystemTrim(_) => 2,
             _ => 1,
         }
     }
@@ -137,6 +141,7 @@ pub enum Data {
     Wifi(Wifi),
     Memory(Memory),
     Trim(Option<Memory>, TrimResult),
+    SystemTrim(Option<Memory>, admin_memory::Report),
 }
 pub struct Event {
     pub lane: usize,
@@ -156,6 +161,7 @@ pub struct State {
     pub memory: Memory,
     pub selected: BTreeSet<Target>,
     pub trim: Option<TrimResult>,
+    pub system_trim: Option<admin_memory::Report>,
     pub busy: [bool; 3],
     pub errors: [Option<String>; 3],
     pub read: [bool; 3],
@@ -223,6 +229,12 @@ impl State {
                         self.selected.clear();
                         self.trim = Some(result);
                     }
+                    Data::SystemTrim(memory, report) => {
+                        if let Some(memory) = memory {
+                            self.set_memory(memory);
+                        }
+                        self.system_trim = Some(report);
+                    }
                 }
             }
         }
@@ -240,7 +252,7 @@ impl State {
             View::Home => vec![0, 2],
             View::Displays => vec![0],
             View::Wifi => vec![1],
-            View::Memory => vec![2],
+            View::Memory | View::SystemMemory => vec![2],
             View::Metrics => vec![],
         };
         lanes
@@ -347,6 +359,11 @@ fn execute(action: Action) -> Result<Data, String> {
             };
             Ok(Data::Trim(memory, result))
         }
+        Action::SystemTrim(selection) => {
+            let report = admin_memory::run(selection)?;
+            // Preserve the authoritative per-operation result even when process refresh fails.
+            Ok(Data::SystemTrim(memory::read().ok(), report))
+        }
     };
     #[cfg(not(windows))]
     {
@@ -441,6 +458,52 @@ mod tests {
         assert!(s.requests().is_empty(), "错误后不自动重复请求权限");
         assert!(s.begin(&Action::WifiRead));
         assert!(s.errors[1].is_none());
+    }
+    #[test]
+    fn system_cleanup_serializes_with_process_trim_and_preserves_partial_results() {
+        use admin_memory::{Outcome, Report, Selection};
+        let mut s = State::default();
+        s.show(View::SystemMemory);
+        assert_eq!(
+            s.requests(),
+            vec![Action::Memory],
+            "opening the view never requests elevation"
+        );
+        assert!(s.begin(&Action::SystemTrim(Selection::Both)));
+        assert!(!s.begin(&Action::Trim(vec![])));
+        assert!(!s.begin(&Action::SystemTrim(Selection::Cache)));
+        assert!(
+            s.begin(&Action::WifiRead),
+            "other device lanes remain available"
+        );
+        s.trim = Some(TrimResult {
+            succeeded: 3,
+            ..Default::default()
+        });
+        let report = Report {
+            cache: Outcome::Success,
+            standby: Outcome::Privilege,
+            available_before: Some(100),
+            available_after: Some(90),
+        };
+        s.apply(Event {
+            lane: 2,
+            result: Ok(Data::SystemTrim(None, report.clone())),
+        });
+        assert_eq!(s.system_trim, Some(report));
+        assert_eq!(s.trim.as_ref().unwrap().succeeded, 3);
+        assert!(!s.busy[2]);
+        assert!(s.requests().is_empty());
+        assert!(s.begin(&Action::SystemTrim(Selection::Standby)));
+        s.apply(Event {
+            lane: 2,
+            result: Err("cancelled".into()),
+        });
+        assert!(s.errors[2].is_some());
+        assert!(
+            s.requests().is_empty(),
+            "UAC cancellation never retries automatically"
+        );
     }
     #[test]
     fn refresh_keeps_the_selected_display_by_identity() {
