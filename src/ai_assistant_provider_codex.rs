@@ -1,4 +1,5 @@
-//! Codex is used solely as a structured text planner, with no computer tools.
+//! Codex returns structured plans, optionally using one explicit screenshot.
+//! Computer and shell tools remain disabled; only the host executes approved steps.
 use super::{check_cancel, read_limited};
 use crate::ai_assistant::{plan_schema, AssistantConfig, MAX_PLAN_BYTES};
 use serde_json::Value;
@@ -59,16 +60,27 @@ const REQUIRED_EXEC_FLAGS: &[&str] = &[
 pub(super) fn plan(
     config: &AssistantConfig,
     prompt: &str,
+    screenshot: Option<&[u8]>,
     cancel: &Arc<AtomicBool>,
 ) -> Result<String, String> {
     validate_executable(&config.codex_path)?;
     let workspace = Workspace::new()?;
     let schema = workspace.path.join("plan-schema.json");
     fs::write(&schema, plan_schema().to_string()).map_err(|_| "无法准备计划格式约束".to_owned())?;
-    probe_capabilities(config, &workspace, &schema, cancel)?;
+    probe_capabilities(config, &workspace, &schema, screenshot.is_some(), cancel)?;
     check_cancel(cancel)?;
     let final_path = workspace.path.join("plan.json");
-    let mut command = isolated_command(config, &workspace.work, &schema, &final_path);
+    let screenshot_path = screenshot
+        .map(|png| workspace.write_screenshot(png))
+        .transpose()?;
+    check_cancel(cancel)?;
+    let mut command = isolated_command(
+        config,
+        &workspace.work,
+        &schema,
+        &final_path,
+        screenshot_path.as_deref(),
+    );
     // The real invocation retains the CLI's own signed-in auth store. We never read/copy it.
     let output = run_child(
         &mut command,
@@ -120,6 +132,7 @@ fn probe_capabilities(
     config: &AssistantConfig,
     workspace: &Workspace,
     schema: &Path,
+    needs_image: bool,
     cancel: &Arc<AtomicBool>,
 ) -> Result<(), String> {
     let mut help = base_command(&config.codex_path, &workspace.work);
@@ -127,11 +140,7 @@ fn probe_capabilities(
         .args(["exec", "--help"]);
     let help = run_child(&mut help, &[], PROBE_TIMEOUT, cancel, false)?;
     let help_text = std::str::from_utf8(&help.stdout).map_err(|_| ISOLATION_ERROR)?;
-    if !help.success
-        || !REQUIRED_EXEC_FLAGS
-            .iter()
-            .all(|flag| help_text.contains(flag))
-    {
+    if !help.success || !execution_flags_supported(help_text, needs_image) {
         return Err(ISOLATION_ERROR.into());
     }
     let mut features = base_command(&config.codex_path, &workspace.work);
@@ -167,7 +176,7 @@ fn probe_capabilities(
         })
         .map_err(|_| ISOLATION_ERROR.to_owned())?;
     let output_path = workspace.path.join("probe-plan.json");
-    let mut command = isolated_command(config, &workspace.work, schema, &output_path);
+    let mut command = isolated_command(config, &workspace.work, schema, &output_path, None);
     command
         .env("CODEX_HOME", &workspace.probe_home)
         .env("DAOZAI_PLANNER_PROBE_KEY", "fake-local-probe-key");
@@ -209,6 +218,11 @@ fn probe_capabilities(
         return Err(ISOLATION_ERROR.into());
     }
     Ok(())
+}
+
+fn execution_flags_supported(help: &str, needs_image: bool) -> bool {
+    REQUIRED_EXEC_FLAGS.iter().all(|flag| help.contains(flag))
+        && (!needs_image || help.contains("--image"))
 }
 
 fn features_disabled(bytes: &[u8]) -> bool {
@@ -284,6 +298,7 @@ fn isolated_command(
     directory: &Path,
     schema: &Path,
     output: &Path,
+    screenshot: Option<&Path>,
 ) -> Command {
     let mut command = base_command(&config.codex_path, directory);
     command
@@ -309,6 +324,10 @@ fn isolated_command(
         .arg(directory);
     if !config.codex_model.is_empty() {
         command.arg("--model").arg(&config.codex_model);
+    }
+    if let Some(path) = screenshot {
+        // Only Workspace::write_screenshot can supply this host-created path.
+        command.arg("--image").arg(path);
     }
     isolation_features(&mut command);
     for value in [
@@ -657,6 +676,18 @@ impl Workspace {
             .map_err(|_| "无法创建隔离的规划目录".to_owned())?;
         Ok(workspace)
     }
+
+    fn write_screenshot(&self, png: &[u8]) -> Result<PathBuf, String> {
+        let path = self.path.join("capture.png");
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(|_| "无法准备 Codex 截图附件".to_owned())?;
+        file.write_all(png)
+            .map_err(|_| "无法准备 Codex 截图附件".to_owned())?;
+        Ok(path)
+    }
 }
 impl Drop for Workspace {
     fn drop(&mut self) {
@@ -711,6 +742,7 @@ mod tests {
             Path::new("/tmp/work"),
             Path::new("/tmp/schema"),
             Path::new("/tmp/plan"),
+            None,
         );
         let args: Vec<OsString> = command.get_args().map(OsString::from).collect();
         assert!(args.contains(&OsString::from("--ignore-user-config")));
@@ -720,6 +752,56 @@ mod tests {
             .iter()
             .all(|v| !v.to_string_lossy().contains("dangerously")));
         assert_eq!(args.last().unwrap(), "-");
+    }
+
+    #[test]
+    fn screenshot_uses_a_fixed_host_file_and_probe_arguments_have_no_attachment() {
+        let config = AssistantConfig::default();
+        let workspace = Workspace::new().unwrap();
+        let directory = workspace.path.clone();
+        let png = b"test-only screenshot bytes";
+        let path = workspace.write_screenshot(png).unwrap();
+        assert_eq!(path, directory.join("capture.png"));
+        assert_eq!(fs::read(&path).unwrap(), png);
+        assert!(workspace.write_screenshot(b"replacement").is_err());
+        let schema = directory.join("schema.json");
+        let output = directory.join("plan.json");
+        let request = isolated_command(&config, &workspace.work, &schema, &output, Some(&path));
+        let args: Vec<OsString> = request.get_args().map(OsString::from).collect();
+        let image_index = args
+            .iter()
+            .position(|arg| arg.as_os_str() == std::ffi::OsStr::new("--image"))
+            .unwrap();
+        assert_eq!(args[image_index + 1].as_os_str(), path.as_os_str());
+        assert_eq!(
+            args.iter()
+                .filter(|arg| arg.as_os_str() == std::ffi::OsStr::new("--image"))
+                .count(),
+            1
+        );
+        assert!(args.contains(&OsString::from("read-only")));
+        assert!(args.contains(&OsString::from("computer_use")));
+        assert_eq!(args.last().unwrap(), "-");
+        let probe = isolated_command(&config, &workspace.work, &schema, &output, None);
+        assert!(probe
+            .get_args()
+            .all(|arg| arg != std::ffi::OsStr::new("--image") && arg != path.as_os_str()));
+        drop(workspace);
+        assert!(
+            !directory.exists(),
+            "the temporary screenshot must be removed"
+        );
+    }
+
+    #[test]
+    fn image_flag_is_required_only_for_visual_planning() {
+        let text_help = REQUIRED_EXEC_FLAGS.join(" ");
+        assert!(execution_flags_supported(&text_help, false));
+        assert!(!execution_flags_supported(&text_help, true));
+        assert!(execution_flags_supported(
+            &format!("{text_help} --image"),
+            true
+        ));
     }
 
     #[test]
@@ -807,6 +889,7 @@ mod tests {
             &config,
             &workspace,
             &schema,
+            true, // Verify visual flag support; the probe itself still contains no image.
             &Arc::new(AtomicBool::new(false)),
         )
         .unwrap();

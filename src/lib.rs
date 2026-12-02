@@ -56,6 +56,7 @@ pub mod ai_assistant;
 pub(crate) mod ai_assistant_secrets;
 pub(crate) mod ai_assistant_provider;
 pub(crate) mod ai_assistant_platform;
+pub(crate) mod ai_assistant_desktop;
 mod ai_assistant_ui;
 pub mod side_dock;
 mod task_picker;

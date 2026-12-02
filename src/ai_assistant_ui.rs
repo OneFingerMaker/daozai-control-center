@@ -4,6 +4,7 @@ use crate::{
         self, AssistantConfig, DisplayTarget, ImagePreset, Phase, PlanRevision, PlanningContext,
         ProviderKind, Runner, StepStatus, ToolAction,
     },
+    ai_assistant_desktop::{self, ScreenSnapshot},
     ai_assistant_platform::{self, ExecutionContext, Executor, LocalStatus},
     ai_assistant_provider::{self, PlanningJob},
     app::{App, Cmd},
@@ -15,12 +16,15 @@ use crate::{
 use eframe::egui::{self, Color32, Id, RichText, ScrollArea, Ui, UiBuilder};
 use std::{
     path::PathBuf,
-    sync::{mpsc, Arc},
-    time::Duration,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc,
+    },
+    time::{Duration, Instant},
 };
 
 pub(crate) const HEIGHT: f32 = 360.0;
-const PRIVACY: &str = "只发送任务文字和可用工具信息";
+const PRIVACY: &str = "任务文字、工具信息和明确选定的窗口截图发送给模型";
 const BILLING: &str = "图片本机处理，按服务商账户计费";
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -28,7 +32,21 @@ enum Tab {
     #[default]
     Task,
     Connection,
+    Screen,
     Results,
+}
+
+struct CaptureJob {
+    due: Instant,
+    hidden_at: Option<Instant>,
+    cancel: Arc<AtomicBool>,
+    receiver: Option<mpsc::Receiver<Result<ScreenSnapshot, String>>>,
+}
+
+impl Drop for CaptureJob {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+    }
 }
 
 struct ContextJob {
@@ -47,6 +65,10 @@ pub(crate) struct State {
     planning: Option<PlanningJob>,
     planning_context: Option<PlanningContext>,
     executor: Option<Executor>,
+    capture: Option<CaptureJob>,
+    screen: Option<Arc<ScreenSnapshot>>,
+    screen_texture: Option<egui::TextureHandle>,
+    input_ready_at: Option<Instant>,
     selected_image: Option<Arc<LoadedImage>>,
     selected_redactions: Vec<Redaction>,
     output: Option<PathBuf>,
@@ -80,6 +102,10 @@ impl State {
             planning: None,
             planning_context: None,
             executor: None,
+            capture: None,
+            screen: None,
+            screen_texture: None,
+            input_ready_at: None,
             selected_image: None,
             selected_redactions: Vec::new(),
             output: None,
@@ -93,7 +119,8 @@ impl State {
     }
 
     pub(crate) fn pending(&self) -> bool {
-        self.preparation.is_some()
+        self.capture.is_some()
+            || self.preparation.is_some()
             || self.planning.is_some()
             || matches!(
                 self.runner.phase(),
@@ -103,7 +130,9 @@ impl State {
     }
 
     pub(crate) fn badge(&self) -> Option<String> {
-        let label = if self.preparation.is_some() || self.planning.is_some() {
+        let label = if self.capture.is_some() {
+            "AI 截图中"
+        } else if self.preparation.is_some() || self.planning.is_some() {
             if self.runner.phase() == Phase::Stopped {
                 "AI 停止中"
             } else {
@@ -227,12 +256,17 @@ impl State {
         if let Err(error) = self.runner.start(self.runner.revision()) {
             self.message = error;
         } else {
+            self.executor = None;
+            self.input_ready_at = None;
             self.message.clear();
             self.unseen = false;
         }
     }
 
     fn stop(&mut self) {
+        if let Some(capture) = &self.capture {
+            capture.cancel.store(true, Ordering::Release);
+        }
         if let Some(planning) = &self.planning {
             planning.cancel();
         }
@@ -243,8 +277,126 @@ impl State {
         self.message.clear();
     }
 
+    fn desktop_plan(&self) -> bool {
+        self.runner
+            .plan()
+            .is_some_and(|plan| plan.steps.iter().any(|step| step.action.is_desktop_input()))
+    }
+
+    fn hide_island(&self) -> bool {
+        self.capture
+            .as_ref()
+            .is_some_and(|job| Instant::now() + Duration::from_millis(250) >= job.due)
+            || self.desktop_plan()
+                && matches!(self.runner.phase(), Phase::Running | Phase::Stopping)
+                && self.executor.as_ref().is_some_and(Executor::desktop_armed)
+    }
+
+    fn mark_overlay_hidden(&mut self) {
+        let now = Instant::now();
+        if let Some(job) = &mut self.capture {
+            job.hidden_at.get_or_insert(now);
+        }
+        if self.desktop_plan() && self.executor.as_ref().is_some_and(Executor::desktop_armed) {
+            self.input_ready_at
+                .get_or_insert(now + Duration::from_millis(250));
+        }
+    }
+
+    fn overlay_unavailable(&mut self) {
+        if self.capture.take().is_some() {
+            self.message = "当前窗口无法完成截图隐藏，已取消本次截图".into();
+            self.unseen = true;
+        }
+        if self.desktop_plan() && matches!(self.runner.phase(), Phase::Running | Phase::Stopping) {
+            self.stop();
+            self.message = "当前窗口无法完成隐藏，未放行桌面输入；请重新打开岛仔后再试".into();
+        }
+    }
+
+    fn begin_capture(&mut self) {
+        if self.pending() {
+            return;
+        }
+        self.invalidate();
+        self.screen = None;
+        self.screen_texture = None;
+        self.capture = Some(CaptureJob {
+            due: Instant::now() + Duration::from_secs(3),
+            hidden_at: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+            receiver: None,
+        });
+        self.message = "请在 3 秒内切到要识别和操作的窗口；随后只截取该窗口".into();
+    }
+
+    fn poll_capture(&mut self, ctx: &egui::Context) {
+        let Some(job) = &mut self.capture else {
+            return;
+        };
+        if job.receiver.is_none() {
+            if job.cancel.load(Ordering::Acquire) {
+                self.capture = None;
+                self.message = "已取消截图".into();
+                return;
+            }
+            if Instant::now() < job.due
+                || !job
+                    .hidden_at
+                    .is_some_and(|at| at.elapsed() >= Duration::from_millis(250))
+            {
+                ctx.request_repaint_after(Duration::from_millis(20));
+                return;
+            }
+            let (sender, receiver) = mpsc::channel();
+            let cancel = job.cancel.clone();
+            let repaint = ctx.clone();
+            match std::thread::Builder::new()
+                .name("ai-window-capture".into())
+                .spawn(move || {
+                    let result = ai_assistant_desktop::capture_sync(&cancel);
+                    let _ = sender.send(result);
+                    repaint.request_repaint();
+                }) {
+                Ok(_) => job.receiver = Some(receiver),
+                Err(_) => {
+                    self.capture = None;
+                    self.message = "无法启动窗口截图".into();
+                    return;
+                }
+            }
+        }
+        let result = match job.receiver.as_ref().unwrap().try_recv() {
+            Ok(result) => Some(result),
+            Err(mpsc::TryRecvError::Disconnected) => Some(Err("窗口截图意外结束".into())),
+            Err(mpsc::TryRecvError::Empty) => None,
+        };
+        if let Some(result) = result {
+            let cancelled = job.cancel.load(Ordering::Acquire);
+            self.capture = None;
+            self.message = if cancelled {
+                "已取消截图".into()
+            } else {
+                match result {
+                    Ok(snapshot) => {
+                        self.screen = Some(Arc::new(snapshot));
+                        "截图已就绪；请预览，生成计划时将这张截图发送给所选模型".into()
+                    }
+                    Err(error) => error,
+                }
+            };
+            self.unseen = true;
+        }
+    }
+
     fn poll(&mut self, ctx: &egui::Context) {
+        self.poll_capture(ctx);
         let old_phase = self.runner.phase();
+        if self.executor.as_ref().is_some_and(Executor::stop_requested)
+            && self.runner.phase() == Phase::Running
+        {
+            self.runner.stop();
+        }
         // Collect the previous real receipt before considering another action.
         let events = self
             .executor
@@ -281,7 +433,7 @@ impl State {
             if revision == self.runner.revision() && self.runner.phase() == Phase::Planning {
                 match result {
                     Ok(status) => {
-                        let context = PlanningContext::new(
+                        let mut context = PlanningContext::new(
                             status
                                 .displays
                                 .into_iter()
@@ -293,10 +445,12 @@ impl State {
                                 .collect(),
                             self.selected_image.is_some(),
                         );
+                        context.screen = self.screen.as_ref().map(|screen| screen.context.clone());
                         match ai_assistant_provider::begin(
                             &self.config,
                             &self.task,
                             context.clone(),
+                            self.screen.clone(),
                             revision,
                         ) {
                             Ok(job) => {
@@ -338,6 +492,8 @@ impl State {
                 let context = ExecutionContext {
                     selected_image: self.selected_image.clone(),
                     selected_redactions: self.selected_redactions.clone(),
+                    screen: self.screen.clone(),
+                    desktop_required: self.desktop_plan(),
                     allowed_display_ids: self
                         .planning_context
                         .as_ref()
@@ -357,6 +513,17 @@ impl State {
                     self.runner.complete_step(&dispatch, Err(error));
                 }
             }
+        }
+        if self.input_ready_at.is_some_and(|at| Instant::now() >= at) {
+            if let Some(executor) = &self.executor {
+                executor.release_desktop_input();
+            }
+        }
+        if !matches!(self.runner.phase(), Phase::Running | Phase::Stopping)
+            && !self.executor.as_ref().is_some_and(Executor::is_busy)
+        {
+            self.executor = None;
+            self.input_ready_at = None;
         }
         if old_phase != self.runner.phase()
             && matches!(
@@ -424,14 +591,15 @@ impl State {
         for (index, tab, label) in [
             (0, Tab::Task, "任务"),
             (1, Tab::Connection, "连接"),
-            (2, Tab::Results, "结果"),
+            (2, Tab::Screen, "屏幕"),
+            (3, Tab::Results, "结果"),
         ] {
             let label = format!("{}{}", if self.tab == tab { "• " } else { "" }, label);
             if button(
                 c,
-                43.0 + index as f32 * 113.0,
+                43.0 + index as f32 * 85.25,
                 40.0,
-                107.0,
+                77.25,
                 &label,
                 ("ai-tab", index),
                 true,
@@ -443,12 +611,13 @@ impl State {
         match self.tab {
             Tab::Task => self.draw_task(c, cmds, source, redactions, &mut interaction),
             Tab::Connection => self.draw_connection(c, cmds, &mut interaction),
+            Tab::Screen => self.draw_screen(c),
             Tab::Results => self.draw_results(c, cmds),
         }
         note(
             c,
             336.0,
-            "文字发给 AI，图片本机处理 · 按服务商计费",
+            "Ctrl+Alt+F10 停止输入 · 所选截图将发送给 AI",
             theme::GRAY,
             9.5,
         );
@@ -520,10 +689,21 @@ impl State {
             })
             .unwrap_or_else(|| "未选择本次图片；不会自动读取屏幕或文件".into());
         note(c, 168.0, &selected, theme::GRAY, 10.0);
-        let mut ui = panel(c, "ai-plan-panel", [43.0, 177.0, 333.0, 117.0]);
+        let attachment = self
+            .screen
+            .as_ref()
+            .map(|screen| {
+                format!(
+                    "截图：{} · {} × {} · 生成时发送",
+                    screen.context.target_label, screen.context.width, screen.context.height
+                )
+            })
+            .unwrap_or_else(|| "截图识别与键鼠操作：先到“屏幕”选择目标窗口".into());
+        note(c, 183.0, &attachment, theme::GRAY, 9.5);
+        let mut ui = panel(c, "ai-plan-panel", [43.0, 193.0, 333.0, 101.0]);
         ScrollArea::vertical()
             .id_salt("ai-plan-scroll")
-            .max_height(117.0 * c.s)
+            .max_height(101.0 * c.s)
             .auto_shrink([false, false])
             .show(&mut ui, |ui| {
                 if !self.message.is_empty() {
@@ -535,6 +715,9 @@ impl State {
                 }
                 if let Some(plan) = self.runner.plan() {
                     wrapped(ui, &plan.summary, theme::WHITE);
+                    if self.desktop_plan() {
+                        wrapped(ui, "执行输入时小岛暂时隐藏。按 Ctrl+Alt+F10 随时停止后续输入，已生效的操作不会撤销。", theme::CYAN);
+                    }
                     for (index, step) in plan.steps.iter().enumerate() {
                         ui.add_space(4.0);
                         wrapped(
@@ -567,7 +750,7 @@ impl State {
                 } else if !busy {
                     wrapped(
                         ui,
-                        "先生成步骤，检查具体操作，再点击开始。删除、发送和管理员操作尚未开放。",
+                        "先生成步骤，检查点击位置、按键和输入文字，再点击开始。输入时小岛暂时隐藏，Ctrl+Alt+F10 停止。",
                         theme::WHITE,
                     );
                 }
@@ -616,6 +799,159 @@ impl State {
             self.presented_revision = Some(self.runner.revision());
         }
         let _ = cmds;
+    }
+
+    fn draw_screen(&mut self, c: &Card) {
+        let busy = self.pending();
+        let capture_label = self
+            .capture
+            .as_ref()
+            .map(|job| {
+                let left = job
+                    .due
+                    .saturating_duration_since(Instant::now())
+                    .as_secs_f32()
+                    .ceil() as u32;
+                if left > 0 {
+                    format!("{left} 秒后截图 · 点击取消")
+                } else {
+                    "截图中 · 点击取消".into()
+                }
+            })
+            .unwrap_or_else(|| "3 秒后截取目标窗口".into());
+        if button(
+            c,
+            43.0,
+            74.0,
+            333.0,
+            &capture_label,
+            "ai-capture-screen",
+            !busy || self.capture.is_some(),
+        ) {
+            if self.capture.is_some() {
+                self.stop();
+            } else {
+                self.begin_capture();
+            }
+        }
+        note(
+            c,
+            114.0,
+            "点击后切到目标窗口；只截取该窗口当前可见内容",
+            theme::GRAY,
+            10.0,
+        );
+        note(
+            c,
+            129.0,
+            "预览后生成计划会发送截图，原图片处理仍在本机",
+            theme::GRAY,
+            10.0,
+        );
+        if let Some(screen) = self.screen.clone() {
+            if self.screen_texture.is_none() {
+                self.screen_texture = Some(c.ui.ctx().load_texture(
+                    "ai-selected-window",
+                    egui::ColorImage::from_rgba_unmultiplied(
+                        [
+                            screen.pixels.width() as usize,
+                            screen.pixels.height() as usize,
+                        ],
+                        screen.pixels.as_raw(),
+                    ),
+                    egui::TextureOptions::LINEAR,
+                ));
+            }
+            let area = c.rect(43.0, 139.0, 333.0, 123.0);
+            let aspect = screen.context.width as f32 / screen.context.height as f32;
+            let size = egui::vec2(
+                area.width().min(area.height() * aspect),
+                area.height().min(area.width() / aspect),
+            );
+            let rect = egui::Rect::from_center_size(area.center(), size);
+            c.painter.image(
+                self.screen_texture.as_ref().unwrap().id(),
+                rect,
+                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+            if let Some(plan) = self.runner.plan() {
+                for (i, step) in plan.steps.iter().enumerate() {
+                    let point = match step.action {
+                        ToolAction::MouseMove { x, y }
+                        | ToolAction::MouseClick { x, y, .. }
+                        | ToolAction::MouseScroll { x, y, .. } => Some((x, y)),
+                        _ => None,
+                    };
+                    if let Some((x, y)) = point {
+                        let p = rect.min
+                            + egui::vec2(
+                                (x as f32 + 0.5) / screen.context.width as f32 * rect.width(),
+                                (y as f32 + 0.5) / screen.context.height as f32 * rect.height(),
+                            );
+                        c.painter.circle_filled(p, 8.0 * c.s, theme::CYAN);
+                        c.painter.text(
+                            p,
+                            egui::Align2::CENTER_CENTER,
+                            (i + 1).to_string(),
+                            c.font(10.0, W::Bold),
+                            Color32::BLACK,
+                        );
+                    }
+                }
+            }
+            note(
+                c,
+                276.0,
+                &format!(
+                    "{} · {} × {}",
+                    screen.context.target_label, screen.context.width, screen.context.height
+                ),
+                theme::GRAY,
+                10.0,
+            );
+        } else {
+            let mut ui = panel(c, "ai-screen-message", [43.0, 146.0, 333.0, 142.0]);
+            wrapped(
+                &mut ui,
+                if self.message.is_empty() {
+                    "尚未选择截图。没有截图时仍可使用原有系统和图片工具，模型不能生成鼠标键盘操作。"
+                } else {
+                    &self.message
+                },
+                theme::WHITE,
+            );
+        }
+        if busy {
+            if button(
+                c,
+                43.0,
+                302.0,
+                333.0,
+                "停止当前任务",
+                "ai-screen-stop",
+                true,
+            ) {
+                self.stop();
+            }
+            return;
+        }
+        if button(
+            c,
+            43.0,
+            302.0,
+            162.0,
+            "移除截图",
+            "ai-clear-screen",
+            !busy && self.screen.is_some(),
+        ) {
+            self.screen = None;
+            self.screen_texture = None;
+            self.invalidate();
+        }
+        if button(c, 213.0, 302.0, 163.0, "回到任务", "ai-screen-back", true) {
+            self.tab = Tab::Task;
+        }
     }
 
     fn track_input(&mut self, response: &egui::Response, interaction: &mut Interaction) {
@@ -668,13 +1004,27 @@ impl State {
             });
             if !self.message.is_empty(){wrapped(ui,&self.message,theme::CYAN);}
             wrapped(ui,"保存配置不代表已连通模型；真实结果以生成计划的反馈为准。",theme::GRAY);
-            wrapped(ui,&format!("{PRIVACY}；{BILLING}。不自动读取屏幕或个人文档，不上传所选图片。"),theme::GRAY);
+            wrapped(ui,&format!("{PRIVACY}；{BILLING}。截图需手动选择；图片工具原图不上传，不自动读取个人文档。"),theme::GRAY);
         });
         if changed {
             self.invalidate();
         }
         if choose {
             cmds.push(Cmd::ChooseAiProgram);
+        }
+        if busy {
+            if button(
+                c,
+                43.0,
+                302.0,
+                333.0,
+                "停止当前任务",
+                "ai-connection-stop",
+                true,
+            ) {
+                self.stop();
+            }
+            return;
         }
         if button(
             c,
@@ -762,6 +1112,20 @@ impl State {
                 }
             });
         let exists = self.output.as_ref().is_some_and(|path| path.is_file());
+        if self.pending() {
+            if button(
+                c,
+                43.0,
+                302.0,
+                333.0,
+                "停止当前任务",
+                "ai-results-stop",
+                true,
+            ) {
+                self.stop();
+            }
+            return;
+        }
         if button(
             c,
             43.0,
@@ -815,6 +1179,17 @@ impl App {
 
     pub(crate) fn poll_ai_assistant(&mut self, ctx: &egui::Context) {
         self.ai_tools.poll(ctx);
+    }
+
+    pub fn ai_overlay_hidden(&self) -> bool {
+        self.ai_tools.hide_island()
+    }
+
+    pub fn ai_overlay_hidden_applied(&mut self) {
+        self.ai_tools.mark_overlay_hidden();
+    }
+    pub fn ai_overlay_unavailable(&mut self) {
+        self.ai_tools.overlay_unavailable();
     }
 }
 
@@ -968,6 +1343,29 @@ fn action_detail(action: &ToolAction, context: Option<&PlanningContext>) -> Stri
             _ => "未开放目标",
         }
         .into(),
+        ToolAction::MouseMove { x, y } => format!("截图像素 ({x}, {y})"),
+        ToolAction::MouseClick {
+            x,
+            y,
+            button,
+            count,
+        } => format!(
+            "截图像素 ({x}, {y}) · {} · {}",
+            match button {
+                ai_assistant::MouseButton::Left => "左键",
+                ai_assistant::MouseButton::Right => "右键",
+                ai_assistant::MouseButton::Middle => "中键",
+            },
+            if *count == 2 { "双击" } else { "单击" }
+        ),
+        ToolAction::MouseScroll { x, y, ticks } => format!(
+            "截图像素 ({x}, {y}) · {} {} 格",
+            if *ticks > 0 { "向上" } else { "向下" },
+            ticks.unsigned_abs()
+        ),
+        ToolAction::TypeText { text } => format!("“{text}”"),
+        ToolAction::KeyPress { key } => key.label().into(),
+        ToolAction::Wait { milliseconds } => format!("{milliseconds} 毫秒"),
     };
     if detail.is_empty() {
         action.label().into()
@@ -1006,7 +1404,10 @@ pub(crate) mod test_support {
 
     pub(crate) fn assert_waiting_for_start(state: &State) {
         assert_eq!(state.runner.phase(), Phase::Ready);
-        assert!(state.executor.is_none(), "opening a badge must not create an executor");
+        assert!(
+            state.executor.is_none(),
+            "opening a badge must not create an executor"
+        );
         assert!(!state.pending());
         assert!(state
             .runner
@@ -1176,6 +1577,24 @@ mod tests {
                 ),
             ));
             raster.update_textures(&textures);
+            if let (Some(screen), Some(texture)) = (&self.state.screen, &self.state.screen_texture)
+            {
+                let mut delta = egui::TexturesDelta::default();
+                delta.set.push((
+                    texture.id(),
+                    egui::epaint::ImageDelta::full(
+                        egui::ColorImage::from_rgba_unmultiplied(
+                            [
+                                screen.pixels.width() as usize,
+                                screen.pixels.height() as usize,
+                            ],
+                            screen.pixels.as_raw(),
+                        ),
+                        egui::TextureOptions::LINEAR,
+                    ),
+                ));
+                raster.update_textures(&delta);
+            }
             raster.draw(&self.ctx.tessellate(self.shapes.clone(), ppp), ppp);
             let mut pixels = Vec::new();
             raster.to_rgba8(&mut pixels);
@@ -1192,6 +1611,119 @@ mod tests {
 
     fn state_with_plan() -> State {
         test_support::ready_state()
+    }
+
+    fn state_with_desktop_plan() -> State {
+        let mut state = State::new(AssistantConfig::default(), true);
+        let screen = Arc::new(ai_assistant_desktop::test_snapshot(640, 360));
+        let mut context = PlanningContext::default();
+        context.screen = Some(screen.context.clone());
+        let revision = state.runner.begin_planning();
+        state
+            .runner
+            .accept_plan(
+                revision,
+                ai_assistant::Plan {
+                    summary: "在选定窗口输入文字".into(),
+                    steps: vec![ai_assistant::Step {
+                        description: "输入指定文字".into(),
+                        action: ToolAction::TypeText {
+                            text: "你好 AI".into(),
+                        },
+                    }],
+                },
+                &context,
+            )
+            .unwrap();
+        state.screen = Some(screen);
+        state.planning_context = Some(context);
+        state
+    }
+
+    #[test]
+    fn capture_waits_for_real_hidden_ack_and_cancel_discards_late_pixels() {
+        let ctx = egui::Context::default();
+        let mut state = state_with_plan();
+        state.begin_capture();
+        state.capture.as_mut().unwrap().due = Instant::now() - Duration::from_secs(1);
+        state.poll_capture(&ctx);
+        assert!(
+            state.capture.as_ref().unwrap().receiver.is_none(),
+            "elapsed countdown is not host acknowledgement"
+        );
+        state.mark_overlay_hidden();
+        state.poll_capture(&ctx);
+        assert!(
+            state.capture.as_ref().unwrap().receiver.is_none(),
+            "allow the acknowledged hidden frame to settle"
+        );
+        let (sender, receiver) = mpsc::channel();
+        state.capture.as_mut().unwrap().receiver = Some(receiver);
+        state.stop();
+        sender
+            .send(Ok(ai_assistant_desktop::test_snapshot(32, 16)))
+            .unwrap();
+        state.poll_capture(&ctx);
+        assert!(state.capture.is_none() && state.screen.is_none());
+        assert!(state.message.contains("取消"));
+        assert!(
+            !state.runner.can_start(),
+            "new capture invalidates the old plan"
+        );
+    }
+
+    #[test]
+    fn desktop_approval_keeps_stop_visible_until_global_stop_is_armed() {
+        let mut fixture = DrawFixture::new(state_with_desktop_plan(), 1.0, false);
+        fixture.frame(vec![]);
+        fixture.frame(vec![]);
+        assert!(fixture.state.executor.is_none() && !fixture.state.hide_island());
+        fixture.click("ai-start");
+        assert_eq!(fixture.state.runner.phase(), Phase::Running);
+        assert!(
+            !fixture.state.hide_island(),
+            "UI Stop stays visible before the global stop key is ready"
+        );
+        fixture.frame(vec![]);
+        fixture.click("ai-stop");
+        fixture.state.poll(&fixture.ctx);
+        assert_eq!(fixture.state.runner.phase(), Phase::Stopped);
+        assert!(fixture.state.executor.is_none());
+    }
+
+    #[test]
+    fn every_ai_tab_can_stop_before_dispatch_and_missing_host_does_not_hang() {
+        for (tab, button_id) in [
+            (Tab::Connection, "ai-connection-stop"),
+            (Tab::Screen, "ai-screen-stop"),
+            (Tab::Results, "ai-results-stop"),
+        ] {
+            let mut state = state_with_desktop_plan();
+            state.start();
+            state.tab = tab;
+            let mut fixture = DrawFixture::new(state, 1.0, false);
+            fixture.frame(vec![]);
+            fixture.click(button_id);
+            assert_eq!(fixture.state.runner.phase(), Phase::Stopped);
+            assert!(fixture.state.executor.is_none());
+        }
+        let mut state = state_with_desktop_plan();
+        state.start();
+        state.overlay_unavailable();
+        assert_eq!(state.runner.phase(), Phase::Stopped);
+        assert!(state.message.contains("未放行"));
+        state.begin_capture();
+        state.overlay_unavailable();
+        assert!(state.capture.is_none() && !state.pending());
+        assert!(state.message.contains("取消"));
+        let mut original = state_with_plan();
+        original.start();
+        original.overlay_unavailable();
+        assert_eq!(
+            original.runner.phase(),
+            Phase::Running,
+            "original tools do not require native hiding"
+        );
     }
 
     #[test]
@@ -1315,7 +1847,7 @@ mod tests {
                     .iter()
                     .find_map(|shape| match &shape.shape {
                         egui::Shape::Text(text)
-                            if text.galley.text().starts_with("文字发给 AI") =>
+                            if text.galley.text().starts_with("Ctrl+Alt+F10") =>
                         {
                             Some(text.galley.mesh_bounds.translate(text.pos.to_vec2()))
                         }
@@ -1333,6 +1865,11 @@ mod tests {
                     fixture.assert_safe(fixture.ctx.read_response(Id::new(id)).unwrap());
                 }
                 for id in ["ai-save-connection", "ai-connection-back"] {
+                    fixture.assert_safe(fixture.button(id));
+                }
+                fixture.state.tab = Tab::Screen;
+                fixture.frame(Vec::new());
+                for id in ["ai-capture-screen", "ai-clear-screen", "ai-screen-back"] {
                     fixture.assert_safe(fixture.button(id));
                 }
                 fixture.state.tab = Tab::Results;
@@ -1353,11 +1890,13 @@ mod tests {
         fixture.state.tab = Tab::Connection;
         fixture.frame(Vec::new());
         fixture.optional_preview("ai-connection");
-        fixture.state = state_with_plan();
-        fixture.state.configured = true;
-        fixture.state.task = "读取系统状态".into();
+        fixture.state = state_with_desktop_plan();
+        fixture.state.task = "在选定窗口输入“你好 AI”".into();
         fixture.frame(Vec::new());
         fixture.frame(Vec::new()); // Show the enabled approval button after presentation.
         fixture.optional_preview("ai-ready");
+        fixture.state.tab = Tab::Screen;
+        fixture.frame(Vec::new());
+        fixture.optional_preview("ai-screen");
     }
 }

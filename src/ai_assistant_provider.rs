@@ -1,8 +1,10 @@
 //! Network/CLI planners return unapproved plans. This module has no executor access.
 use crate::ai_assistant::{
     parse_plan, planning_prompt, AssistantConfig, Plan, PlanRevision, PlanningContext,
-    ProviderKind, MAX_PLAN_BYTES,
+    ProviderKind, ScreenContext, MAX_PLAN_BYTES,
 };
+use crate::ai_assistant_desktop::ScreenSnapshot;
+use base64::Engine;
 use serde_json::{json, Value};
 use std::{
     io::Read,
@@ -17,6 +19,7 @@ use std::{
 mod codex;
 
 const MAX_HTTP_BYTES: usize = 256 * 1024;
+const MAX_SCREENSHOT_BYTES: usize = 8 * 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const CANCELLED: &str = "已取消生成计划";
 
@@ -73,9 +76,11 @@ pub fn begin(
     config: &AssistantConfig,
     task: &str,
     context: PlanningContext,
+    snapshot: Option<Arc<ScreenSnapshot>>,
     revision: PlanRevision,
 ) -> Result<PlanningJob, String> {
     config.validate()?;
+    validate_snapshot(&context, snapshot.as_deref())?;
     if task.trim().is_empty() || task.len() > 16 * 1024 || task.contains('\0') {
         return Err("请输入任务，长度不能超过 16 KB".into());
     }
@@ -83,6 +88,9 @@ pub fn begin(
     if prompt.len() > 48 * 1024 {
         return Err("任务与设备信息过长，请缩短任务后重试".into());
     }
+    // The planner receives only the explicitly attached pixels, never local
+    // execution bindings or native window handles from the snapshot object.
+    let screenshot = snapshot.map(|screen| screen.png.clone());
     let config = config.clone();
     let cancel = Arc::new(AtomicBool::new(false));
     let flag = cancel.clone();
@@ -96,9 +104,20 @@ pub fn begin(
                     ProviderKind::DeepSeek => {
                         // This assistant has its own credential slot, separate from quota accounts.
                         let key = crate::ai_assistant_secrets::load(&config.credential_slot)?;
-                        deepseek(&config, &prompt, key.expose(), &flag)?
+                        deepseek(
+                            &config,
+                            &prompt,
+                            key.expose(),
+                            screenshot.as_ref().map(|png| png.as_slice()),
+                            &flag,
+                        )?
                     }
-                    ProviderKind::CodexCli => codex::plan(&config, &prompt, &flag)?,
+                    ProviderKind::CodexCli => codex::plan(
+                        &config,
+                        &prompt,
+                        screenshot.as_ref().map(|png| png.as_slice()),
+                        &flag,
+                    )?,
                 };
                 check_cancel(&flag)?;
                 parse_plan(&raw, &context)
@@ -114,6 +133,49 @@ pub fn begin(
     })
 }
 
+/// Bind the displayed local preview to the exact image attached to this request.
+/// A missing or stale attachment never falls back to a text-only plan.
+fn validate_snapshot(
+    context: &PlanningContext,
+    snapshot: Option<&ScreenSnapshot>,
+) -> Result<(), String> {
+    validate_attachment(
+        context.screen.as_ref(),
+        snapshot.map(|snapshot| {
+            (
+                &snapshot.context,
+                snapshot.pixels.dimensions(),
+                snapshot.png.as_slice(),
+            )
+        }),
+    )
+}
+
+fn validate_attachment(
+    expected: Option<&ScreenContext>,
+    attached: Option<(&ScreenContext, (u32, u32), &[u8])>,
+) -> Result<(), String> {
+    let (screen, pixels_dimensions, png) = match (expected, attached) {
+        (None, None) => return Ok(()),
+        (Some(screen), Some((actual, dimensions, png))) if screen == actual => {
+            (screen, dimensions, png)
+        }
+        _ => return Err("截图与当前任务不匹配，请重新截图后生成计划".into()),
+    };
+    screen.validate()?;
+    if png.is_empty() || png.len() > MAX_SCREENSHOT_BYTES {
+        return Err("截图为空或超过 8 MiB，请重新截图后生成计划".into());
+    }
+    let dimensions =
+        image::ImageReader::with_format(std::io::Cursor::new(png), image::ImageFormat::Png)
+            .into_dimensions()
+            .map_err(|_| "截图不是有效的 PNG，请重新截图".to_owned())?;
+    if dimensions != (screen.width, screen.height) || pixels_dimensions != dimensions {
+        return Err("截图尺寸与预览不一致，请重新截图后生成计划".into());
+    }
+    Ok(())
+}
+
 fn check_cancel(cancel: &AtomicBool) -> Result<(), String> {
     if cancel.load(Ordering::Acquire) {
         Err(CANCELLED.into())
@@ -122,14 +184,25 @@ fn check_cancel(cancel: &AtomicBool) -> Result<(), String> {
     }
 }
 
-fn deepseek_request(model: &str, prompt: &str) -> Value {
+fn deepseek_request(model: &str, prompt: &str, screenshot: Option<&[u8]>) -> Value {
     // JSON mode requires the word JSON and an example, in addition to the schema.
     // https://api-docs.deepseek.com/guides/json_mode/
+    // https://api-docs.deepseek.com/guides/vision/
+    let content = match screenshot {
+        Some(png) => json!([
+            {"type":"text","text":prompt},
+            {"type":"image_url","image_url":{
+                "url":format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png)),
+                "detail":"original"
+            }}
+        ]),
+        None => json!(prompt),
+    };
     json!({
         "model": model,
         "messages": [
             {"role":"system","content":"只生成操作计划的 JSON，不执行任何操作。JSON 示例：{\"summary\":\"读取当前系统状态\",\"steps\":[{\"description\":\"读取当前系统状态\",\"action\":{\"tool\":\"read_status\"}}]}"},
-            {"role":"user","content":prompt}
+            {"role":"user","content":content}
         ],
         "response_format":{"type":"json_object"},
         "max_tokens":4096,
@@ -141,6 +214,7 @@ fn deepseek(
     config: &AssistantConfig,
     prompt: &str,
     key: &str,
+    screenshot: Option<&[u8]>,
     cancel: &AtomicBool,
 ) -> Result<String, String> {
     if key.trim().is_empty() || key.len() > 4096 || key.chars().any(char::is_control) {
@@ -153,7 +227,7 @@ fn deepseek(
         .timeout_connect(Duration::from_secs(10))
         .timeout(REQUEST_TIMEOUT)
         .build();
-    let body = deepseek_request(&config.model, prompt).to_string();
+    let body = deepseek_request(&config.model, prompt, screenshot).to_string();
     // Never log the Request, Authorization header, transport error, or raw error body.
     let response = agent
         .post(endpoint.as_str())
@@ -163,6 +237,9 @@ fn deepseek(
     check_cancel(cancel)?;
     let response = match response {
         Ok(response) => response,
+        Err(ureq::Error::Status(400, _)) if screenshot.is_some() => {
+            return Err("模型接口拒绝了截图或规划参数，请确认所选模型支持图片后重试".into())
+        }
         Err(ureq::Error::Status(status, _)) => return Err(http_error(status)),
         Err(ureq::Error::Transport(error)) => {
             return Err(if error.kind() == ureq::ErrorKind::Io {
@@ -272,14 +349,75 @@ mod tests {
 
     #[test]
     fn request_is_text_only_json_mode_without_execution_tools() {
-        let value = deepseek_request("deepseek-flash", "将音量调到 30%");
+        let value = deepseek_request("deepseek-flash", "将音量调到 30%", None);
         assert_eq!(value["response_format"]["type"], "json_object");
         assert_eq!(value["model"], "deepseek-flash");
         assert!(value.get("tools").is_none());
+        assert_eq!(value["messages"][1]["content"], "将音量调到 30%");
         assert!(value["messages"][0]["content"]
             .as_str()
             .unwrap()
             .contains("JSON 示例"));
+    }
+
+    fn sample_png(width: u32, height: u32) -> Vec<u8> {
+        let image = image::RgbaImage::from_pixel(width, height, image::Rgba([11, 22, 33, 255]));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        bytes.into_inner()
+    }
+
+    #[test]
+    fn screenshot_request_attaches_only_the_explicit_png_with_text_json_mode() {
+        let png = sample_png(2, 1);
+        let value = deepseek_request("deepseek-flash", "点击截图中的按钮", Some(&png));
+        let content = value["messages"][1]["content"].as_array().unwrap();
+        assert_eq!(content.len(), 2);
+        assert_eq!(content[0], json!({"type":"text","text":"点击截图中的按钮"}));
+        assert_eq!(content[1]["type"], "image_url");
+        assert_eq!(content[1]["image_url"]["detail"], "original");
+        let data = content[1]["image_url"]["url"].as_str().unwrap();
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(data.strip_prefix("data:image/png;base64,").unwrap())
+                .unwrap(),
+            png
+        );
+        assert_eq!(value["response_format"]["type"], "json_object");
+        assert!(value.get("tools").is_none());
+        assert!(!value.to_string().contains("source_path"));
+    }
+
+    #[test]
+    fn screenshots_require_matching_identity_preview_dimensions_and_bounded_png() {
+        let screen = ScreenContext {
+            id: 7,
+            width: 2,
+            height: 1,
+            target_label: "本次窗口".into(),
+        };
+        let png = sample_png(2, 1);
+        let attached = Some((&screen, (2, 1), png.as_slice()));
+        assert!(validate_attachment(None, None).is_ok());
+        assert!(validate_attachment(Some(&screen), attached).is_ok());
+        assert!(validate_attachment(None, attached).is_err());
+        assert!(validate_attachment(Some(&screen), None).is_err());
+        let mut stale = screen.clone();
+        stale.id += 1;
+        assert!(validate_attachment(Some(&stale), attached).is_err());
+        assert!(validate_attachment(Some(&screen), Some((&screen, (1, 2), &png))).is_err());
+        let wrong_size = sample_png(1, 1);
+        assert!(validate_attachment(Some(&screen), Some((&screen, (2, 1), &wrong_size))).is_err());
+        assert!(validate_attachment(Some(&screen), Some((&screen, (2, 1), b"not-png"))).is_err());
+        let too_large = vec![0; MAX_SCREENSHOT_BYTES + 1];
+        assert!(validate_attachment(Some(&screen), Some((&screen, (2, 1), &too_large))).is_err());
+        let mut over_dimensions = screen.clone();
+        over_dimensions.width = 2049;
+        assert!(validate_attachment(
+            Some(&over_dimensions),
+            Some((&over_dimensions, (2049, 1), &png))
+        )
+        .is_err());
     }
 
     #[test]
