@@ -6645,7 +6645,7 @@ fn frame_control_draw(h:&mut H,cursor:Option<Pos2>,events:Vec<egui::Event>) {
     let size=if h.app.settings.dock.is_side(){Vec2::new(SIDE_W,SIDE_H)}else{Vec2::new(WIN_W,WIN_H)};
     let ppp=1.25*h.app.settings.island_scale();
     h.t+=1.0/120.0;
-    let env=Env{t:h.t,clock:"09:41:00".into(),today:"2026-10-28".into(),cursor,media:h.media.clone(),
+    let env=Env{t:h.t,clock:"09:41:00".into(),today:"2026-10-28".into(),cursor,media:h.media.clone(),volume:h.volume,
         opaque_surface:true,..Default::default()};
     let win=Rect::from_min_size(Pos2::ZERO,size);
     let raw=egui::RawInput{screen_rect:Some(win),time:Some(h.t),events,focused:true,

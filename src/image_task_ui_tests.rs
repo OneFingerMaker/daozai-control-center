@@ -341,7 +341,7 @@ fn image_tools_redacts_real_pixels_encodes_webp_and_runs_result_actions() {
         h.app.image_tools.pending(),
         "the copy button starts background work"
     );
-    let copying = h.app.image_tools.message.as_deref().unwrap();
+    let copying = h.app.image_tools.copy_message(&output.path).unwrap();
     let output_name = output.path.file_name().unwrap().to_str().unwrap();
     assert!(copying.starts_with("正在复制"));
     assert!(
@@ -351,7 +351,7 @@ fn image_tools_redacts_real_pixels_encodes_webp_and_runs_result_actions() {
     wait_for(&mut h, "clipboard worker completion", |h| {
         !h.app.image_tools.pending()
     });
-    let copied = h.app.image_tools.message.as_deref().unwrap();
+    let copied = h.app.image_tools.copy_message(&output.path).unwrap();
     assert!(
         copied.contains(output_name),
         "copy outcomes must retain the actual output identity"
@@ -362,6 +362,14 @@ fn image_tools_redacts_real_pixels_encodes_webp_and_runs_result_actions() {
     );
     #[cfg(not(windows))]
     assert!(copied.contains("复制图片目前仅支持 Windows"));
+    let copied = copied.to_owned();
+    click_control(&mut h, "image-tab-result");
+    click_control(&mut h, "image-tab-tasks");
+    click_control(&mut h, "image-tab-result");
+    assert_eq!(
+        h.app.image_tools.copy_message(&output.path),
+        Some(copied.as_str())
+    );
     assert_eq!(std::fs::read(path).unwrap(), original_bytes);
     assert_eq!(image::open(output.path).unwrap().to_rgba8(), decoded);
 }
@@ -854,4 +862,210 @@ fn image_tools_keyboard_actions_stay_scoped_to_the_editor_without_dialogs() {
     assert_eq!(h.app.image_tools.rows.len(), 1);
     assert!(h.app.image_tools.tab == Tab::Tasks);
     finished_output(&mut h);
+}
+
+fn ctrl_key(key: egui::Key) -> Event {
+    Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers {
+            ctrl: true,
+            ..Default::default()
+        },
+    }
+}
+
+#[test]
+fn image_tools_clear_can_be_undone_as_a_group_between_later_draws() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    h.app.settings.pet = false;
+    let (path, _, _) = fixture();
+    drop_into_editor(&mut h, path);
+    let preview = canvas(&h);
+    drag(
+        &mut h,
+        preview.min + Vec2::new(40.0, 30.0),
+        preview.min + Vec2::new(80.0, 60.0),
+    );
+    let first = h.app.image_tools.redactions.clone();
+    drag(
+        &mut h,
+        preview.min + Vec2::new(110.0, 70.0),
+        preview.min + Vec2::new(150.0, 110.0),
+    );
+    let both = h.app.image_tools.redactions.clone();
+    assert_eq!(both.len(), 2);
+    click_control(&mut h, "image-clear");
+    assert!(h.app.image_tools.redactions.is_empty());
+    // Clicking disabled Clear must not add another empty undo step.
+    click_control(&mut h, "image-clear");
+    drag(
+        &mut h,
+        preview.min + Vec2::new(190.0, 40.0),
+        preview.min + Vec2::new(220.0, 70.0),
+    );
+    assert_eq!(h.app.image_tools.redactions.len(), 1);
+    click_control(&mut h, "image-undo");
+    assert!(h.app.image_tools.redactions.is_empty());
+    h.frame(vec![ctrl_key(egui::Key::Z)]);
+    assert_eq!(h.app.image_tools.redactions, both);
+    h.frame(vec![ctrl_key(egui::Key::Z)]);
+    assert_eq!(h.app.image_tools.redactions, first);
+    click_control(&mut h, "image-undo");
+    assert!(h.app.image_tools.redactions.is_empty());
+    click_control(&mut h, "image-undo");
+    assert!(h.app.image_tools.redactions.is_empty());
+}
+
+#[test]
+fn image_tools_close_confirmation_can_cancel_without_losing_the_draft_or_undo() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    h.app.settings.pet = false;
+    let (path, _, _) = fixture();
+    drop_into_editor(&mut h, path.clone());
+    let preview = canvas(&h);
+    drag(
+        &mut h,
+        preview.min + Vec2::new(40.0, 30.0),
+        preview.min + Vec2::new(80.0, 60.0),
+    );
+    let draft = h.app.image_tools.redactions.clone();
+    click_control(&mut h, "image-close");
+    h.frame(vec![]);
+    assert_eq!(h.app.image_tools.source.as_ref().unwrap().source_path, path);
+    h.frame(vec![ctrl_key(egui::Key::Z), ctrl_key(egui::Key::Enter)]);
+    drag(
+        &mut h,
+        preview.min + Vec2::new(15.0, 15.0),
+        preview.min + Vec2::new(30.0, 30.0),
+    );
+    assert_eq!(h.app.image_tools.redactions, draft);
+    assert!(
+        h.app.image_tools.rows.is_empty(),
+        "confirmation blocks processing shortcuts"
+    );
+    click_control(&mut h, "image-discard-cancel");
+    h.frame(vec![]);
+    assert_eq!(h.app.image_tools.redactions, draft);
+    click_control(&mut h, "image-close");
+    h.frame(vec![]);
+    h.frame(vec![Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    }]);
+    h.frame(vec![]);
+    assert!(
+        h.app.open,
+        "Esc cancels the discard confirmation without collapsing the editor"
+    );
+    assert_eq!(h.app.image_tools.source.as_ref().unwrap().source_path, path);
+    assert_eq!(h.app.image_tools.redactions, draft);
+    click_control(&mut h, "image-undo");
+    assert!(
+        h.app.image_tools.redactions.is_empty(),
+        "cancel keeps the original undo history"
+    );
+    click_control(&mut h, "image-close");
+    assert!(
+        h.app.image_tools.source.is_none(),
+        "a clean image closes directly"
+    );
+    assert!(path.is_file());
+}
+
+#[test]
+fn image_tools_replacing_a_redacted_image_requires_confirmation_and_preserves_queued_pixels() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    h.app.settings.pet = false;
+    let (path, _, _) = fixture();
+    let replacement = path.with_file_name("待替换图片.png");
+    image::RgbaImage::from_pixel(18, 12, image::Rgba([200, 100, 50, 255]))
+        .save(&replacement)
+        .unwrap();
+    drop_into_editor(&mut h, path.clone());
+    let preview = canvas(&h);
+    drag(
+        &mut h,
+        preview.min + Vec2::new(40.0, 30.0),
+        preview.min + Vec2::new(80.0, 60.0),
+    );
+    let draft = h.app.image_tools.redactions.clone();
+    click_control(&mut h, "image-process");
+    h.app.import_image_files(vec![replacement.clone()]);
+    h.frame(vec![]);
+    assert_eq!(h.app.image_tools.source.as_ref().unwrap().source_path, path);
+    click_control(&mut h, "image-discard-cancel");
+    h.frame(vec![]);
+    assert_eq!(h.app.image_tools.redactions, draft);
+    h.app.import_image_files(vec![replacement.clone()]);
+    h.frame(vec![]);
+    click_control(&mut h, "image-discard-confirm");
+    wait_for(&mut h, "confirmed replacement image", |h| {
+        h.app
+            .image_tools
+            .source
+            .as_ref()
+            .is_some_and(|source| source.source_path == replacement)
+    });
+    assert!(h.app.image_tools.redactions.is_empty());
+    click_control(&mut h, "image-undo");
+    assert!(
+        h.app.image_tools.redactions.is_empty(),
+        "new images cannot undo into old redactions"
+    );
+    let output = finished_output(&mut h);
+    let pixels = image::open(output.path).unwrap().to_rgba8();
+    assert_eq!(pixels.dimensions(), (96, 48));
+    assert_eq!(
+        *pixels.get_pixel(draft[0].x, draft[0].y),
+        image::Rgba([0, 0, 0, 255])
+    );
+    assert!(path.is_file());
+}
+
+#[test]
+fn image_tools_real_decode_errors_survive_every_tab_and_empty_states_have_actions() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    h.app.settings.pet = false;
+    let bad = crate::model::config_dir().join("损坏图片.png");
+    std::fs::create_dir_all(bad.parent().unwrap()).unwrap();
+    std::fs::write(&bad, b"not a PNG image").unwrap();
+    h.app.import_image_files(vec![bad]);
+    h.hover(H::local(200.0, 60.0), 0.8);
+    wait_for(&mut h, "real damaged image error", |h| {
+        h.app.image_tools.message.is_some()
+    });
+    assert!(h.app.image_tools.source.is_none());
+    let error = h.app.image_tools.message.clone().unwrap();
+    for tab in [
+        "image-tab-export",
+        "image-tab-tasks",
+        "image-tab-result",
+        "image-tab-result",
+        "image-tab-editor",
+    ] {
+        click_control(&mut h, tab);
+        h.frame(vec![]);
+        assert_eq!(h.app.image_tools.message.as_deref(), Some(error.as_str()));
+    }
+    click_control(&mut h, "image-tab-tasks");
+    click_control(&mut h, "image-jobs-import");
+    assert!(h.cmds.contains(&Cmd::ChooseImage));
+    click_control(&mut h, "image-jobs-editor");
+    assert!(h.app.image_tools.tab == Tab::Editor);
+    click_control(&mut h, "image-tab-result");
+    h.cmds.clear();
+    click_control(&mut h, "image-result-import");
+    assert!(h.cmds.contains(&Cmd::ChooseImage));
+    click_control(&mut h, "image-result-editor");
+    assert!(h.app.image_tools.tab == Tab::Editor);
 }
