@@ -1,4 +1,4 @@
-﻿param([switch]$SkipBuild, [string]$Executable, [string]$NsisCompiler, [string]$OutputDirectory, [string]$HaloExecutable)
+﻿param([switch]$SkipBuild, [string]$Executable, [string]$NsisCompiler, [string]$OutputDirectory, [string]$HaloExecutable, [switch]$Preview)
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
 Push-Location $projectRoot
@@ -16,9 +16,12 @@ try {
         # QuickJS 的 C 断言使用宽字符源文件名，MSVC 要单独去掉构建目录前缀。
         $originalCL = $env:CL
         $originalTestBuild = $env:DAOZAI_TEST_BUILD
+        $originalPreviewBuild = $env:DAOZAI_PREVIEW_BUILD
         $originalBundledHalo = $env:DAOZAI_BUNDLED_HALO
         try {
             Remove-Item Env:DAOZAI_TEST_BUILD -ErrorAction SilentlyContinue
+            if ($Preview) { $env:DAOZAI_PREVIEW_BUILD = '1' }
+            else { Remove-Item Env:DAOZAI_PREVIEW_BUILD -ErrorAction SilentlyContinue }
             if (!$HaloExecutable) {
                 $haloOutput = Join-Path $targetDirectory 'halo-battery'
                 & (Join-Path $projectRoot 'vendor/halo-battery/build.ps1') -OutputDirectory $haloOutput | Out-Host
@@ -33,6 +36,7 @@ try {
         } finally {
             $env:CL = $originalCL
             $env:DAOZAI_TEST_BUILD = $originalTestBuild
+            $env:DAOZAI_PREVIEW_BUILD = $originalPreviewBuild
             $env:DAOZAI_BUNDLED_HALO = $originalBundledHalo
         }
     }
