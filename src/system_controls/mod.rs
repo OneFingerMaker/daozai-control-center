@@ -8,6 +8,12 @@ use std::{
 pub mod admin_memory;
 mod brightness;
 mod memory;
+mod memory_optimization;
+#[cfg(windows)]
+pub use memory_optimization::command as memory_optimization_command;
+pub use memory_optimization::{
+    MemoryRegion, OptimizeOptions, OptimizeResult, OptimizeStatus, OptimizeStep,
+};
 mod wifi;
 #[cfg(windows)]
 mod win;
@@ -102,6 +108,7 @@ pub enum Action {
     Memory,
     Trim(Vec<Target>),
     SystemTrim(admin_memory::Selection),
+    Optimize(OptimizeOptions),
 }
 // Wi-Fi 密码不会随命令调试输出或诊断日志泄露。
 impl std::fmt::Debug for Action {
@@ -124,6 +131,7 @@ impl std::fmt::Debug for Action {
             Self::WifiDisconnect(id) => f.debug_tuple("WifiDisconnect").field(id).finish(),
             Self::Trim(targets) => f.debug_tuple("Trim").field(targets).finish(),
             Self::SystemTrim(selection) => f.debug_tuple("SystemTrim").field(selection).finish(),
+            Self::Optimize(options) => f.debug_tuple("Optimize").field(options).finish(),
             other => f.write_str(match other {
                 Self::Displays => "Displays",
                 Self::WifiRead => "WifiRead",
@@ -136,7 +144,7 @@ impl Action {
     pub fn lane(&self) -> usize {
         match self {
             Self::Displays | Self::Brightness { .. } => 0,
-            Self::Memory | Self::Trim(_) | Self::SystemTrim(_) => 2,
+            Self::Memory | Self::Trim(_) | Self::SystemTrim(_) | Self::Optimize(_) => 2,
             _ => 1,
         }
     }
@@ -147,6 +155,7 @@ pub enum Data {
     Memory(Memory),
     Trim(Option<Memory>, TrimResult),
     SystemTrim(Option<Memory>, admin_memory::Report),
+    Optimize(Option<Memory>, OptimizeResult),
 }
 pub struct Event {
     pub lane: usize,
@@ -167,6 +176,9 @@ pub struct State {
     pub selected: BTreeSet<Target>,
     pub trim: Option<TrimResult>,
     pub system_trim: Option<admin_memory::Report>,
+    pub memory_processes: bool,
+    pub optimize_options: OptimizeOptions,
+    pub optimization: Option<OptimizeResult>,
     pub busy: [bool; 3],
     pub errors: [Option<String>; 3],
     pub read: [bool; 3],
@@ -242,6 +254,12 @@ impl State {
                             self.set_memory(memory);
                         }
                         self.system_trim = Some(report);
+                    }
+                    Data::Optimize(memory, result) => {
+                        if let Some(memory) = memory {
+                            self.set_memory(memory);
+                        }
+                        self.optimization = Some(result);
                     }
                 }
             }
@@ -371,6 +389,21 @@ fn execute(action: Action) -> Result<Data, String> {
             let report = admin_memory::run(selection)?;
             // Preserve the authoritative per-operation result even when process refresh fails.
             Ok(Data::SystemTrim(memory::read().ok(), report))
+        }
+        Action::Optimize(options) => {
+            let mut result = memory_optimization::optimize(options)?;
+            let memory = match memory::read() {
+                Ok(memory) => Some(memory),
+                Err(error) => {
+                    result.note = format!(
+                        "{} {}: {error}",
+                        result.note,
+                        crate::tr!("刷新失败", "Refresh failed")
+                    );
+                    None
+                }
+            };
+            Ok(Data::Optimize(memory, result))
         }
     };
     #[cfg(not(windows))]
@@ -521,6 +554,7 @@ mod tests {
         assert!(s.begin(&Action::SystemTrim(Selection::Both)));
         assert!(!s.begin(&Action::Trim(vec![])));
         assert!(!s.begin(&Action::SystemTrim(Selection::Cache)));
+        assert!(!s.begin(&Action::Optimize(OptimizeOptions::default())));
         assert!(
             s.begin(&Action::WifiRead),
             "other device lanes remain available"
@@ -553,6 +587,42 @@ mod tests {
             s.requests().is_empty(),
             "UAC cancellation never retries automatically"
         );
+    }
+    #[test]
+    fn system_optimization_and_process_trimming_share_one_busy_lane() {
+        let mut s = State::default();
+        let optimize = Action::Optimize(OptimizeOptions::default());
+        assert_eq!(optimize.lane(), Action::Memory.lane());
+        assert!(s.begin(&optimize));
+        assert!(!s.begin(&optimize));
+        assert!(!s.begin(&Action::Trim(vec![Target { pid: 7, created: 1 }])));
+        assert!(!s.begin(&Action::Memory));
+        s.apply(Event {
+            lane: 2,
+            result: Err("授权取消".into()),
+        });
+        assert!(
+            s.requests().iter().all(|a| a.lane() != 2),
+            "错误后不自动重复请求管理员权限"
+        );
+        assert!(s.begin(&optimize), "明确点击后允许重试");
+        assert!(s.errors[2].is_none());
+        s.selected.insert(Target { pid: 7, created: 1 });
+        s.apply(Event {
+            lane: 2,
+            result: Ok(Data::Optimize(
+                Some(Memory {
+                    total: 16,
+                    available: 8,
+                    ..Default::default()
+                }),
+                OptimizeResult::default(),
+            )),
+        });
+        assert_eq!(s.memory.available, 8);
+        assert!(s.selected.is_empty(), "退出进程的勾选不保留");
+        assert!(s.optimization.is_some());
+        assert!(!s.busy[2]);
     }
     #[test]
     fn refresh_keeps_the_selected_display_by_identity() {

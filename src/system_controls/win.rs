@@ -19,3 +19,12 @@ pub fn error(operation: &str, code: u32) -> String {
         windows::core::Error::from_hresult(windows::core::HRESULT::from_win32(code)).message()
     )
 }
+
+pub(super) fn apply_memory_list_command(command: u32) -> i32 {
+    // Class 80 (SystemMemoryListInformation) receives one SYSTEM_MEMORY_LIST_COMMAND.
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtSetSystemInformation(class: i32, information: *const u32, length: u32) -> i32;
+    }
+    unsafe { NtSetSystemInformation(80, &command, std::mem::size_of::<u32>() as u32) }
+}
