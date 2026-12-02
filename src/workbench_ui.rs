@@ -1,6 +1,7 @@
 //! 工作台只聚合现有操作；页面身份和各模块的启用状态仍由原导航维护。
 use crate::{
     app::{App, Cmd, Env, CALENDAR_PAGE, FOCUS_PAGE, SHELF_PAGE},
+    image_task_ui::CopyState,
     image_tasks::TaskStatus,
     paint::{self, Card, H},
     system_capture::Kind,
@@ -72,14 +73,19 @@ impl App {
             return;
         }
 
-        let has_result = self.image_tools.latest_output().is_some();
-        if has_result {
+        if let Some(output) = self.image_tools.latest_output() {
+            let copying = self.image_tools.copy_pending();
+            let feedback = self
+                .image_tools
+                .copy_message(&output.path)
+                .map(str::to_owned);
             let result = surface(
                 c,
-                [43.0, 102.0, 333.0, 22.0],
+                [43.0, 102.0, 217.0, 22.0],
                 "workbench-latest-result",
                 false,
-            );
+            )
+            .on_hover_text(output.path.display().to_string());
             c.centered_text(
                 56.0,
                 113.0,
@@ -89,17 +95,53 @@ impl App {
                 theme::CYAN,
                 H::Left,
             );
-            c.centered_text(
-                363.0,
-                113.0,
-                crate::tr!("预览与复制", "Preview and copy"),
-                10.0,
-                W::Regular,
-                theme::GRAY,
-                H::Right,
-            );
             if c.live && result.clicked() {
                 self.show_latest_image_result();
+                return;
+            }
+            let copy_state = self.image_tools.copy_state(&output.path);
+            let copy_label = match (copying, copy_state) {
+                (true, Some(CopyState::Copying)) => crate::tr!("复制中…", "Copying…"),
+                (true, _) => crate::tr!("复制忙碌", "Copy busy"),
+                (_, Some(CopyState::Copied)) => crate::tr!("已复制", "Copied"),
+                (_, Some(CopyState::Failed)) => crate::tr!("重试复制", "Retry copy"),
+                _ => crate::tr!("复制", "Copy"),
+            };
+            let copy = surface(
+                c,
+                [268.0, 102.0, 108.0, 22.0],
+                "workbench-copy-latest",
+                false,
+            )
+            .on_hover_cursor(if copying {
+                egui::CursorIcon::Progress
+            } else {
+                egui::CursorIcon::PointingHand
+            });
+            let copy_hint = if copying && copy_state != Some(CopyState::Copying) {
+                crate::tr!(
+                    "正在复制另一项结果，请稍候",
+                    "Another output is being copied; please wait"
+                )
+            } else {
+                feedback.as_deref().unwrap_or(crate::tr!(
+                    "复制最新处理结果的图片和文件",
+                    "Copy the latest output image and file"
+                ))
+            }
+            .to_owned();
+            let copy = crate::quota_ui::bar_tooltip(copy, copy_hint);
+            c.centered_text(
+                322.0,
+                113.0,
+                &c.fit(copy_label, 10.0, W::Semibold, 96.0),
+                10.0,
+                W::Semibold,
+                if copying { theme::DIM } else { theme::CYAN },
+                H::Center,
+            );
+            if c.live && !copying && copy.clicked() {
+                self.copy_latest_image_result();
                 return;
             }
         } else {
@@ -301,7 +343,7 @@ impl App {
                 c.centered_text(
                     x + 38.625,
                     315.0,
-                    crate::tr!("未启用", "Not enabled"),
+                    crate::tr!("去开启", "Enable"),
                     9.0,
                     W::Regular,
                     theme::DIM,
@@ -311,16 +353,15 @@ impl App {
             if c.live && shortcut.clicked() {
                 if let Some(page) = page.filter(|_| enabled) {
                     self.show_page(page);
-                } else if page.is_some() {
-                    self.say(crate::tr!(
-                        "{label}未启用，请在设置的页面管理中开启",
-                        "{label} is disabled. Enable it in Settings > Pages";
-                    ));
                 } else {
-                    self.say(crate::tr!(
-                        "请在设置中启用 Codex 插件或 AI 额度页面",
-                        "Enable the Codex plugin or AI Usage page in Settings"
-                    ));
+                    self.settings_tab = crate::extras::SETTINGS_TAB_PAGES;
+                    self.open_settings();
+                    if page.is_none() {
+                        self.say(crate::tr!(
+                            "可在页面管理开启 AI 额度，或到插件设置启用 Codex 插件",
+                            "Enable AI Usage in Pages, or enable the Codex plugin in Plugins"
+                        ));
+                    }
                 }
                 return;
             }

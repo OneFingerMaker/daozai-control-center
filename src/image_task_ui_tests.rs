@@ -392,7 +392,7 @@ fn image_tools_cancelled_task_can_be_retried_from_its_real_button() {
     })
     .save(&path)
     .unwrap();
-    drop_into_editor(&mut h, path);
+    drop_into_editor(&mut h, path.clone());
     click_control(&mut h, "image-process");
     h.frame(vec![]);
     click_control(&mut h, "image-tab-editor");
@@ -421,11 +421,28 @@ fn image_tools_cancelled_task_can_be_retried_from_its_real_button() {
     assert!(h.shapes.iter().any(
         |shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "重试")
     ));
-    click_control(&mut h, ("image-job-action", cancelled_id));
+    let submitted_summary = h.app.image_tools.rows[1].summary.clone();
+    h.app.image_tools.format = OutputFormat::WebP;
+    h.app.image_tools.quality = 17;
+    h.app.image_tools.redactions = vec![Redaction {
+        x: 0,
+        y: 0,
+        width: 8,
+        height: 8,
+    }];
+    click_control(&mut h, ("image-job-detail", cancelled_id));
+    h.frame(vec![]);
+    assert!(h.shapes.iter().any(|shape| matches!(&shape.shape,
+        egui::Shape::Text(text) if text.galley.text().contains(&submitted_summary)
+            && text.galley.text().contains("已取消"))));
+    optional_preview(&h, "image-cancelled-task-detail", None);
+    click_control(&mut h, ("image-detail-action", cancelled_id));
     assert_eq!(
         h.app.image_tools.rows.len(),
         3,
-        "a terminal cancellation flag must not disable Retry"
+        "a terminal cancellation flag must not disable Retry; message={:?}; row={:?}",
+        h.app.image_tools.message,
+        h.app.image_tools.rows[1].status
     );
     let retried_id = h.app.image_tools.rows[2].id;
     assert_ne!(retried_id, cancelled_id);
@@ -447,10 +464,25 @@ fn image_tools_cancelled_task_can_be_retried_from_its_real_button() {
         image::open(&output.path).unwrap().to_rgba8().dimensions(),
         (768, 384)
     );
+    assert_eq!(
+        output.format,
+        OutputFormat::Png,
+        "retry must use the original format"
+    );
+    assert_eq!(
+        image::open(&output.path).unwrap().to_rgba8(),
+        image::open(path).unwrap().to_rgba8(),
+        "retry must use the original redactions rather than the edited draft"
+    );
+    assert_eq!(h.app.image_tools.rows[2].summary, submitted_summary);
     assert!(matches!(
         h.app.image_tools.rows[1].status,
         TaskStatus::Cancelled
     ));
+    h.frame(vec![]);
+    click_control(&mut h, ("image-detail-action", retried_id));
+    h.frame(vec![]);
+    assert!(h.app.image_tools.tab == Tab::Result);
 }
 
 #[test]
@@ -1068,4 +1100,287 @@ fn image_tools_real_decode_errors_survive_every_tab_and_empty_states_have_action
     assert!(h.cmds.contains(&Cmd::ChooseImage));
     click_control(&mut h, "image-result-editor");
     assert!(h.app.image_tools.tab == Tab::Editor);
+}
+
+#[test]
+fn image_tools_first_import_guidance_stays_outside_the_preview() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    h.app.settings.pet = false;
+    let (path, _, _) = fixture();
+    drop_into_editor(&mut h, path);
+    let guidance = h
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == "拖动框选打码，也可直接处理" => {
+                Some(text.visual_bounding_rect())
+            }
+            _ => None,
+        })
+        .expect("first imported image must explain the next action");
+    let preview = canvas(&h);
+    assert!(
+        !guidance.intersects(preview),
+        "guidance must not cover image pixels"
+    );
+    let process = h
+        .ctx
+        .read_response(Id::new(("card", true, "image-process")))
+        .unwrap()
+        .rect;
+    assert!(
+        !guidance.intersects(process),
+        "guidance must not displace or overlap Process"
+    );
+    drag(
+        &mut h,
+        preview.center() - Vec2::splat(12.0),
+        preview.center() + Vec2::splat(12.0),
+    );
+    h.frame(vec![]);
+    assert!(!h.shapes.iter().any(|shape| matches!(&shape.shape,
+        egui::Shape::Text(text) if text.galley.text() == "拖动框选打码，也可直接处理")));
+}
+
+#[test]
+fn image_tools_full_error_details_scroll_and_return_to_the_same_filtered_page() {
+    use crate::image_task_ui::Row;
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    h.app.settings.pet = false;
+    let pixels = std::sync::Arc::new(image::RgbaImage::from_pixel(
+        2,
+        2,
+        image::Rgba([1, 2, 3, 255]),
+    ));
+    let long_error = format!(
+        "{}最后一行：请检查输出目录权限",
+        "无法写入包含很长文件名的目标目录，请检查路径和写入权限。\n".repeat(35)
+    );
+    h.app.image_tools.rows = (0..9u64)
+        .map(|index| Row {
+            id: 100 + index,
+            name: format!("任务-{index}.png"),
+            summary: "PNG · 96 × 48 · 打码 3 处".into(),
+            status: if index < 2 {
+                TaskStatus::Success(TaskResult::Processed(OutputImage {
+                    path: PathBuf::from("unused.png"),
+                    width: 2,
+                    height: 2,
+                    format: OutputFormat::Png,
+                    size: 16,
+                    preview: pixels.clone(),
+                }))
+            } else {
+                TaskStatus::Failed(long_error.clone())
+            },
+            seen: false,
+            cancel_requested: false,
+        })
+        .collect();
+    h.app.show_image_tasks();
+    h.hover(H::local(200.0, 60.0), 0.8);
+    click_control(&mut h, ("image-jobs-filter", 3usize));
+    click_control(&mut h, "image-jobs-next");
+    h.frame(vec![]);
+    assert!(h.shapes.iter().any(|shape| matches!(&shape.shape,
+        egui::Shape::Text(text) if text.galley.text() == "5–7 / 7")));
+    click_control(&mut h, ("image-job-detail", 107u64));
+    h.frame(vec![]);
+    let details = |h: &H| {
+        h.shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text)
+                    if text.galley.text().contains("最后一行：请检查输出目录权限") =>
+                {
+                    assert!(text.galley.text().contains("#107 任务-7.png"));
+                    assert!(text.galley.text().contains("PNG · 96 × 48 · 打码 3 处"));
+                    assert!(
+                        text.galley.rows.len() > 35,
+                        "full error must wrap instead of using an ellipsis"
+                    );
+                    Some((shape.clip_rect, text.visual_bounding_rect()))
+                }
+                _ => None,
+            })
+            .expect("the complete error must be laid out in the reading area")
+    };
+    let (clip, before) = details(&h);
+    assert!(before.bottom() > clip.bottom());
+    let reader = h
+        .ctx
+        .read_response(Id::new(("card-drag", true, "image-detail-scroll")))
+        .unwrap()
+        .rect;
+    optional_preview(&h, "image-task-details", None);
+    h.click(reader.center());
+    let key = |key, pressed| Event::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Default::default(),
+    };
+    h.frame(vec![key(egui::Key::End, true)]);
+    h.frame(vec![key(egui::Key::End, false)]);
+    let (_, at_end) = details(&h);
+    assert!(
+        at_end.bottom() <= clip.bottom() + 1.0,
+        "End must reach the complete error"
+    );
+    h.frame(vec![key(egui::Key::PageUp, true)]);
+    h.frame(vec![key(egui::Key::PageUp, false)]);
+    let (_, page_up) = details(&h);
+    assert!(
+        page_up.top() > at_end.top() + 50.0,
+        "PageUp must scroll after clicking the reader"
+    );
+    for _ in 0..2 {
+        h.frame(vec![key(egui::Key::ArrowUp, true)]);
+        h.frame(vec![key(egui::Key::ArrowUp, false)]);
+        assert!(
+            h.ctx
+                .read_response(Id::new(("card-drag", true, "image-detail-scroll")))
+                .unwrap()
+                .has_focus(),
+            "arrow keys must keep focus on the reader"
+        );
+    }
+    let (_, arrows_up) = details(&h);
+    assert!(arrows_up.top() >= page_up.top() + 40.0);
+    h.frame(vec![key(egui::Key::Home, true)]);
+    h.frame(vec![key(egui::Key::Home, false)]);
+    assert!((details(&h).1.top() - before.top()).abs() < 1.0);
+    h.hover(reader.center(), 0.05);
+    h.wheel(-10000.0);
+    h.frame(vec![]);
+    let (clip, after) = details(&h);
+    assert!(
+        after.top() < before.top() - 50.0,
+        "wheel input must move the actual text"
+    );
+    assert!(
+        after.bottom() <= clip.bottom() + 1.0,
+        "the final error line must be reachable"
+    );
+    h.frame(vec![Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    }]);
+    h.frame(vec![Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: false,
+        repeat: false,
+        modifiers: Default::default(),
+    }]);
+    assert!(
+        h.app.control_center_open,
+        "Escape from details must keep the image workspace open"
+    );
+    assert_eq!(h.app.controls.view, View::Images);
+    h.frame(vec![]);
+    assert!(h.shapes.iter().any(|shape| matches!(&shape.shape,
+        egui::Shape::Text(text) if text.galley.text() == "5–7 / 7")));
+    assert!(h
+        .ctx
+        .read_response(Id::new(("card", true, ("image-job-detail", 107u64))))
+        .is_some());
+    assert_eq!(h.app.image_tools.rows.len(), 9);
+    click_control(&mut h, ("image-job-detail", 107u64));
+    h.frame(vec![]);
+    click_control(&mut h, "image-detail-back");
+    h.frame(vec![]);
+    assert!(h.shapes.iter().any(|shape| matches!(&shape.shape,
+        egui::Shape::Text(text) if text.galley.text() == "5–7 / 7")));
+}
+
+#[test]
+fn image_tools_new_real_decode_error_wins_over_copy_feedback_and_keeps_the_draft() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    h.app.settings.pet = false;
+    let (path, _, _) = fixture();
+    drop_into_editor(&mut h, path.clone());
+    click_control(&mut h, "image-process");
+    let output = finished_output(&mut h);
+    let id = h.app.image_tools.rows[0].id;
+    h.frame(vec![]);
+    click_control(&mut h, ("image-job-action", id));
+    h.frame(vec![]);
+    click_control(&mut h, "image-result-copy");
+    wait_for(&mut h, "copy feedback", |h| {
+        !h.app.image_tools.copy_pending()
+    });
+    let copy_feedback = h
+        .app
+        .image_tools
+        .copy_message(&output.path)
+        .unwrap()
+        .to_owned();
+    let source = h.app.image_tools.source.clone().unwrap();
+    let masks = vec![Redaction {
+        x: 1,
+        y: 2,
+        width: 3,
+        height: 4,
+    }];
+    h.app.image_tools.redactions = masks.clone();
+    h.app.image_tools.format = OutputFormat::WebP;
+    h.app.image_tools.quality = 37;
+    let bad = path.parent().unwrap().join("bad.png");
+    std::fs::write(&bad, b"this is not an encoded PNG").unwrap();
+    h.app.import_image_files(vec![bad]);
+    h.frame(vec![]);
+    click_control(&mut h, "image-discard-confirm");
+    wait_for(&mut h, "the newly imported damaged PNG", |h| {
+        h.app.image_tools.message.is_some()
+    });
+    let error = h.app.image_tools.message.clone().unwrap();
+    assert!(
+        error.contains("bad.png"),
+        "load error must identify the attempted input"
+    );
+    assert!(std::sync::Arc::ptr_eq(
+        h.app.image_tools.source.as_ref().unwrap(),
+        &source
+    ));
+    assert_eq!(h.app.image_tools.redactions, masks);
+    assert_eq!(h.app.image_tools.format, OutputFormat::WebP);
+    assert_eq!(h.app.image_tools.quality, 37);
+    for tab in [
+        "image-tab-editor",
+        "image-tab-export",
+        "image-tab-tasks",
+        "image-tab-result",
+    ] {
+        click_control(&mut h, tab);
+        h.frame(vec![]);
+        assert!(
+            h.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Text(text) if text.galley.text().starts_with("读取失败")
+                && text.galley.text().contains("bad.png"))),
+            "{tab} must paint the new error"
+        );
+        assert_eq!(
+            h.app.image_tools.copy_message(&output.path),
+            Some(copy_feedback.as_str())
+        );
+        click_control(&mut h, "image-feedback-detail");
+        h.frame(vec![]);
+        assert!(h.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Text(text) if text.galley.text() == error)));
+        click_control(&mut h, "image-detail-back");
+        h.frame(vec![]);
+    }
+    click_control(&mut h, "image-result-copy");
+    assert!(
+        h.app.image_tools.message.is_none(),
+        "a newly started copy replaces the old general feedback"
+    );
 }
