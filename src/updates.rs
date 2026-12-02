@@ -50,7 +50,7 @@ impl State {
         let (next, notified_version) = std::fs::read(&path).ok()
             .and_then(|bytes| serde_json::from_slice::<(i64, Option<String>)>(&bytes).ok())
             .unwrap_or_default();
-        if option_env!("DAOZAI_TEST_BUILD").is_none() && next <= chrono::Utc::now().timestamp() {
+        if option_env!("DAOZAI_TEST_BUILD").is_none() && option_env!("DAOZAI_PREVIEW_BUILD").is_none() && next <= chrono::Utc::now().timestamp() {
             state.startup_check_until = Some(Instant::now() + STARTUP_WINDOW);
         }
         state.notified_version = notified_version;
@@ -784,7 +784,7 @@ mod tests {
         std::fs::write(&path, b"[0,null]").unwrap();
         let state = State::load(path.clone());
         std::fs::remove_file(path).unwrap();
-        assert_eq!(state.startup_check_until.is_some(), option_env!("DAOZAI_TEST_BUILD").is_none());
+        assert_eq!(state.startup_check_until.is_some(), option_env!("DAOZAI_TEST_BUILD").is_none() && option_env!("DAOZAI_PREVIEW_BUILD").is_none());
     }
 
     #[test]

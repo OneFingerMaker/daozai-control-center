@@ -1,3 +1,11 @@
+## Windows 测试版下载
+
+登录 GitHub 后，在 [本仓库 Releases](https://github.com/OneFingerMaker/daozai-control-center/releases) 打开最新的“Windows 测试版”，下载 `Daozai-Setup-…-x64.exe` 安装，也可下载 ZIP 免安装使用。安装前退出正在运行的岛仔；安装沿用现有岛仔的安装位置和配置，升级和卸载保留用户数据。测试版未做代码签名，Windows 可能显示发布者未知。
+
+推送到 `test/acceptance` 后，GitHub Actions 自动执行 Windows 测试、构建带无线电量组件的安装包、检查真实安装/卸载与诊断入口，再发布预发布版本。也可在 [Actions](https://github.com/OneFingerMaker/daozai-control-center/actions/workflows/ci.yml) 选择 `test/acceptance` 并点击 **Run workflow** 手动出包。`main` 和拉取请求执行检查；发布权限仅用于本仓库验收分支。失败的检查不会发布可下载的新测试版。
+
+每个成功构建保留独立版本，附安装 EXE、免安装 ZIP、`SHA256SUMS.txt` 和源码提交信息。测试版以 `scripts/package.ps1 -Preview` 构建，关闭上游正式版的启动自动更新检查；后续测试版请从本仓库 Releases 下载。需要回退时下载上一份测试版并安装；停止自动出包可在 Actions 页面禁用该工作流。
+
 ## 控制中心二次开发分支
 
 本分支基于上游 v0.6.73 的 `f133b4abb2974e5b2e7137b9ee7bc182fc3f03b3`，保留原有页面编号、配置格式、功能模块与插件体系。
