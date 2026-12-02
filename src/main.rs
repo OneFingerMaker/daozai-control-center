@@ -17,7 +17,7 @@ struct Shell {
     t0: Instant,
     #[cfg(windows)]
     frame_at: Instant,
-    /// 兼容渲染上一次请求读回画面的时刻（无输入的持续动画按约 30 帧/秒读回）。
+    /// 兼容渲染上一次请求读回画面的时刻；按所选帧率调度，最高 60 帧。
     #[cfg(windows)]
     readback_at: Option<Instant>,
     #[cfg(windows)]
@@ -687,6 +687,8 @@ impl eframe::App for Shell {
         self.media_enabled.set_interval(if self.media_fast_until.is_some(){smtc::POLL_FAST}else{self.app.media_poll_interval()});
         // 设置里改了岛体大小：下一帧起主窗口按新倍率栅格化，定位逻辑随像素比变化同步调整画布。
         #[cfg(windows)] eframe::set_root_viewport_scale(self.app.settings.island_scale());
+        #[cfg(windows)] let frame_interval=self.app.settings.frame_rate.interval(
+            self.app.render_compat_running || self.native.as_ref().is_some_and(|window|window.wants_frames()));
         #[cfg(windows)]
         thread_local!{static AFTER_INTERACTIVE_CAPTURE:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};}
         #[cfg(windows)]
@@ -694,12 +696,12 @@ impl eframe::App for Shell {
             self.frame_at=start;
             AFTER_INTERACTIVE_CAPTURE.set(true);
         } else if AFTER_INTERACTIVE_CAPTURE.replace(false) {
-            // 交互截图帧之后紧跟的这一帧负责把读回画面交给分层窗口，只隔几毫秒就会到来。
-            // 再按帧间隔睡一次会错过下一次屏幕刷新，切页等动画掉到 30 帧；节奏已由交互截图的截止时间控制。
+            // 同步截图后的这一帧负责把读回画面交给分层窗口，只隔几毫秒就会到来。
+            // 再睡一次会错过下一次屏幕刷新；切页、实时数据等节奏已由同步读回截止时间控制。
             self.frame_at=Instant::now();
         } else {
             // 用帧间隔限制刷新，绕过部分 Intel 驱动在垂直同步中的忙等待。
-            let delay=Duration::from_secs_f64(1.0/60.0).saturating_sub(self.frame_at.elapsed());
+            let delay=frame_interval.saturating_sub(self.frame_at.elapsed());
             if !delay.is_zero(){std::thread::sleep(delay);}
             self.frame_at=Instant::now();
         }
@@ -1086,8 +1088,9 @@ impl eframe::App for Shell {
                     result
                 });
                 let retry_full = shot.is_some() && result.is_none();
-                let startup_capture=(!self.hidden && native.waiting_for_first_layered_frame())
-                    .then(||self.frame_at+Duration::from_secs_f64(1.0/60.0));
+                let readback_visible=!self.hidden && !env.screen_locked;
+                let startup_capture=(readback_visible && native.waiting_for_first_layered_frame())
+                    .then(||self.frame_at+frame_interval);
                 // 若首张截图没产生回调，也继续尝试，直到正常交接或走轮廓回退。
                 if let Some(deadline)=startup_capture {schedule_repaint(ctx,deadline.saturating_duration_since(Instant::now()));}
                 // 动画刚停稳时也交付最后一帧，避免最终位置延迟到下一次闲置刷新。
@@ -1095,8 +1098,9 @@ impl eframe::App for Shell {
                 if !capture_transition {
                     self.layered_capture_bounds = egui::Rect::NOTHING;
                 }
-                let interactive=other_input || capture_transition || startup_capture.is_some();
-                if result != Some(false) || interactive {
+                let synchronized=daozai::layered::synchronized_readback(readback_visible,out.animating,out.repaint_after,frame_interval);
+                let interactive=other_input || capture_transition || startup_capture.is_some() || synchronized;
+                if daozai::layered::needs_readback(readback_visible,result,interactive) {
                     // 输入结束后，短暂的切换过渡仍需逐帧交付。
                     let now=Instant::now();
                     match daozai::layered::readback_delay(self.readback_at,now,interactive,out.repaint_after) {
@@ -1104,13 +1108,13 @@ impl eframe::App for Shell {
                             self.readback_at=Some(now);
                             let data=if let Some(deadline)=startup_capture {
                                 egui::UserData::new(eframe::InteractiveCapture { deadline, region: None })
-                            } else if capture_transition && self.app.render_compat_running {
+                            } else if capture_transition || synchronized {
                                 let region = native.layered_readback_surface().filter(|_| !retry_full).and_then(|surface| {
                                     self.layered_capture_bounds = self.layered_capture_bounds.union(ctx.paint_bounds()).union(out.region);
                                     daozai::layered::readback_region(surface, self.layered_capture_bounds, ctx.pixels_per_point())
                                 });
                                 egui::UserData::new(eframe::InteractiveCapture {
-                                    deadline: self.frame_at + Duration::from_secs_f64(1.0 / 60.0),
+                                    deadline: self.frame_at + frame_interval,
                                     region,
                                 })
                             } else {Default::default()};
@@ -1379,8 +1383,8 @@ impl eframe::App for Shell {
         }
         self.app.mail_reader_ui(ctx);
         // 交互切换以帧起点为准，扣掉本帧已经花费的时间。
-        #[cfg(windows)] let repaint_after=if self.hidden {Duration::from_secs(1)}
-            else if interactive_transition || out.repaint_after<=Duration::from_secs_f64(1.0/60.0) {out.repaint_after.saturating_sub(self.frame_at.elapsed())}
+        #[cfg(windows)] let repaint_after=if self.hidden || env.screen_locked {Duration::from_secs(1)}
+            else if interactive_transition || out.repaint_after<=frame_interval {out.repaint_after.saturating_sub(self.frame_at.elapsed())}
             else {out.repaint_after};
         #[cfg(not(windows))] let repaint_after=out.repaint_after;
         schedule_repaint(ctx,repaint_after);
@@ -1542,7 +1546,7 @@ mod repaint_tests {
 
     #[test]
     fn background_repaint_keeps_the_requested_frame_interval(){
-        for fps in [60.0,30.0,20.0,10.0,1.0] {
+        for fps in [120.0,60.0,30.0,20.0,10.0,1.0] {
             let interval=Duration::from_secs_f64(1.0/fps);
             let actual=scheduled_delay(interval,false);
             assert!(actual.abs_diff(interval)<Duration::from_micros(1),"目标 {fps} 帧不应被提前唤醒：{actual:?}");
