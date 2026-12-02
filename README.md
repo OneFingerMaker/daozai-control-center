@@ -1,10 +1,14 @@
 ## Windows 测试版下载
 
+**[本分支发布说明](docs/RELEASE_NOTES.md) · [功能与使用说明](docs/USAGE.md) · [后续功能建议](docs/PRODUCT_DIRECTIONS.md)**
+
+最新已发布包为 [Windows 测试版 #4.1](https://github.com/OneFingerMaker/daozai-control-center/releases/tag/windows-test-4-1)。30 / 60 / 120 帧设置及兼容渲染 60 帧优化已开发，**尚未包含在此包中**；下方功能列表描述当前源码，版本差异以本分支发布说明为准。
+
 登录 GitHub 后，在 [本仓库 Releases](https://github.com/OneFingerMaker/daozai-control-center/releases) 打开最新的“Windows 测试版”，下载 `Daozai-Setup-…-x64.exe` 安装，也可下载 ZIP 免安装使用。安装前退出正在运行的岛仔；安装沿用现有岛仔的安装位置和配置，升级和卸载保留用户数据。测试版未做代码签名，Windows 可能显示发布者未知。
 
 构建和发布须先得到用户明确确认，推送或拉取请求不自动触发此验收分支的流程。工作流目前保持停用；收到确认后才启用，在 [Actions](https://github.com/OneFingerMaker/daozai-control-center/actions/workflows/ci.yml) 选择 `test/acceptance`，勾选“已确认构建并发布 Windows 测试安装包”并点击 **Run workflow**。确认开关默认关闭，未勾选时不会执行测试、构建或发布。确认执行后，流程会构建带无线电量组件的安装包，验证真实安装/卸载和诊断入口，全部通过后再发布测试版。发布权限仅用于本仓库验收分支；本次流程结束后再次停用工作流。
 
-每个成功构建保留独立版本，附安装 EXE、免安装 ZIP、`SHA256SUMS.txt` 和源码提交信息。测试版以 `scripts/package.ps1 -Preview` 构建，关闭上游正式版的启动自动更新检查；后续测试版请从本仓库 Releases 下载。需要回退时下载上一份测试版并安装。当前已发布的测试版继续保留。
+每个成功构建保留独立版本，附安装 EXE、免安装 ZIP、`SHA256SUMS.txt` 和源码提交信息。下一次获准发布时，还会附本次 `RELEASE-NOTES.md`，发布页展示对应更新并链接到同一源码版本的功能说明。测试版以 `scripts/package.ps1 -Preview` 构建，关闭上游正式版的启动自动更新检查；后续测试版请从本仓库 Releases 下载。需要回退时下载上一份测试版并安装。当前已发布的测试版继续保留。
 
 ## 控制中心二次开发分支
 
@@ -61,7 +65,7 @@ Windows 桌面信息岛，抬眼就能看消息、歌词、日程、天气、系
 [![开源许可](https://img.shields.io/badge/License-MIT-3cbf91)](LICENSE)
 [![Rust 与 egui](https://img.shields.io/badge/Rust-egui-8b6ca8)](#从源码构建与参与开发)
 
-**[下载 Windows 版](https://github.com/Renly1994/xiaotang-daozai/releases/latest)** · [使用指南](docs/USAGE.md) · [更新记录](CHANGELOG.md) · [反馈问题](https://github.com/Renly1994/xiaotang-daozai/issues)
+**[下载本分支测试版](https://github.com/OneFingerMaker/daozai-control-center/releases)** · [使用指南](docs/USAGE.md) · [本分支发布说明](docs/RELEASE_NOTES.md) · [上游更新记录](CHANGELOG.md) · [反馈问题](https://github.com/OneFingerMaker/daozai-control-center/issues)
 
 </div>
 
@@ -222,7 +226,7 @@ Windows 桌面信息岛，抬眼就能看消息、歌词、日程、天气、系
 
 ## 下载安装
 
-前往 **[最新正式版](https://github.com/Renly1994/xiaotang-daozai/releases/latest)**，按使用习惯选择：
+本分支请前往 **[Windows 测试版](https://github.com/OneFingerMaker/daozai-control-center/releases)**，按使用习惯选择。原版正式发布另见[上游 Releases](https://github.com/Renly1994/xiaotang-daozai/releases/latest)，其功能范围与本分支不同。
 
 | 下载文件 | 使用方式 |
 | --- | --- |
@@ -232,9 +236,9 @@ Windows 桌面信息岛，抬眼就能看消息、歌词、日程、天气、系
 
 首次安装默认创建桌面快捷方式、不开机自启。安装后从小岛或托盘打开设置，选择需要的功能和连接。
 
-**更新**：设置 → 关于 → 检查更新。支持应用内下载、校验后重启更新，也可从发布页下载覆盖安装；升级保留原设置和数据，卸载同样保留用户数据。下载窗口提供夸克网盘备用入口。
+**本分支更新**：从本仓库 Releases 下载覆盖安装，升级保留原设置和数据，卸载同样保留用户数据。原版的“设置 → 关于 → 检查更新”仍指向上游正式版，不用于获取本分支测试更新。
 
-自动更新提示集中在启动时，稍晚查到的版本可在「关于」查看。需要反馈问题时，可以从设置、开始菜单或免安装包使用「收集岛仔诊断」，直接生成 ZIP 文件。
+需要反馈问题时，可以从设置、开始菜单或免安装包使用「收集岛仔诊断」，直接生成 ZIP 文件。
 
 **系统**：Windows 10／11 x64。默认使用 OpenGL，初始化失败时自动尝试 Direct3D 12。Windows 11 已进行本机实测，Windows 10、不同显卡及多屏组合仍需更多反馈。暂不提供 macOS、Linux 或 ARM64 成品包。
 
