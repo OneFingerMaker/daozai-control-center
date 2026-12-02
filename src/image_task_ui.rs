@@ -371,14 +371,16 @@ fn detail_text(c: &Card, text: &str, scroll: &mut f32, keyboard_active: bool) {
 }
 
 fn texture(ctx: &egui::Context, name: &str, pixels: &image::RgbaImage) -> TextureHandle {
-    ctx.load_texture(
+    let texture = ctx.load_texture(
         name,
         egui::ColorImage::from_rgba_unmultiplied(
             [pixels.width() as usize, pixels.height() as usize],
             pixels.as_raw(),
         ),
         egui::TextureOptions::LINEAR,
-    )
+    );
+    crate::skin_paint::mark_colored(texture.id());
+    texture
 }
 
 fn primary_button(c: &Card, y: f32, label: &str, id: &'static str, enabled: bool) -> bool {
@@ -1456,11 +1458,13 @@ impl App {
             let ink = state
                 .mask_texture
                 .get_or_insert_with(|| {
-                    c.ui.ctx().load_texture(
+                    let texture = c.ui.ctx().load_texture(
                         "image-redaction-ink",
                         egui::ColorImage::new([1, 1], Color32::BLACK),
                         egui::TextureOptions::NEAREST,
-                    )
+                    );
+                    crate::skin_paint::mark_colored(texture.id());
+                    texture
                 })
                 .id();
             let hit = canvas
