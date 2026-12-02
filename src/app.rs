@@ -219,6 +219,7 @@ pub enum Cmd {
     SetAutostart(bool),
     AddFiles,
     ChooseImage,
+    ChooseAiProgram,
     DragFile(PathBuf),
     QuotaRefresh,
     QuotaConnected,
@@ -895,6 +896,7 @@ pub struct App {
     pub(crate) workbench_return: bool,
     pub(crate) controls: crate::system_controls::State,
     pub(crate) image_tools: crate::image_task_ui::State,
+    pub(crate) ai_tools: crate::ai_assistant_ui::State,
     page_from: usize,
     #[cfg(feature="sdk-js")]
     status_pages: Vec<(String, String)>,
@@ -1167,6 +1169,7 @@ impl App {
             workbench_return: false,
             controls: Default::default(),
             image_tools: Default::default(),
+            ai_tools: Default::default(),
             page_from: initial_page,
             #[cfg(feature="sdk-js")]
             status_pages,
@@ -1895,6 +1898,23 @@ impl App {
         self.controls.show(crate::system_controls::View::Workbench);
     }
 
+    pub fn show_ai_assistant(&mut self) {
+        self.show_control_center();
+        self.workbench_return = true;
+        self.controls.show(crate::system_controls::View::AiAssistant);
+        self.ai_tools.mark_seen();
+        self.h.target = self.expanded_height();
+    }
+
+    pub fn ai_program_selected(&mut self, path: std::path::PathBuf) {
+        self.show_ai_assistant();
+        self.ai_tools.set_codex_program(path);
+    }
+
+    pub(crate) fn background_task_badge(&self) -> Option<String> {
+        self.ai_tools.badge().or_else(|| self.image_tools.badge())
+    }
+
     pub(crate) fn workbench_developer_page(&self) -> Option<(usize, &'static str)> {
         #[cfg(all(windows, feature="sdk-js"))]
         if let Some(index) = self.status_pages.iter().position(|(id, _)| id == crate::codex_live_ui::SAMPLE_ID) {
@@ -2485,7 +2505,11 @@ impl App {
 
     fn page_content_height(&self)->f32 {
         if self.control_center_open {
-            return if self.controls.view == crate::system_controls::View::Images { crate::image_task_ui::HEIGHT } else { crate::control_center::HEIGHT };
+            return match self.controls.view {
+                crate::system_controls::View::Images => crate::image_task_ui::HEIGHT,
+                crate::system_controls::View::AiAssistant => crate::ai_assistant_ui::HEIGHT,
+                _ => crate::control_center::HEIGHT,
+            };
         }
         #[cfg(feature="sdk-js")]
         {
@@ -2517,6 +2541,7 @@ impl App {
     pub fn frame(&mut self, ui: &mut egui::Ui, win: Rect, env: &Env) -> FrameOut {
         let ctx = ui.ctx().clone();
         self.poll_image_tasks(&ctx);
+        self.poll_ai_assistant(&ctx);
         #[cfg(feature="sdk-js")]
         {
             self.pet.expressions.set_sheets(self.plugins.appearance_pet());
@@ -2624,7 +2649,7 @@ impl App {
         // 放不下整组时不挤压其他常驻项，整组隐藏。
         let wireless_w=self.wireless_bar_width();
         if !wireless.is_empty()&&wireless_w<=self.resident_limit()-layout.width-12.0 {layout.append_bluetooth(wireless_w);}
-        if self.image_tools.badge().is_some() {layout.append_image_tasks();}
+        if self.background_task_badge().is_some() {layout.append_image_tasks();}
         #[cfg(feature="sdk-js")]
         {
             let suppress = self.plugin_pins_suppressed(env);
@@ -2785,6 +2810,9 @@ impl App {
         }
         #[cfg(feature="sdk-js")]
         self.handle_plugin_keyboard(&ctx, env, plugin_notice_detail);
+        if self.control_center_open && self.controls.view == crate::system_controls::View::AiAssistant {
+            self.ai_tools.handle_escape(&ctx);
+        }
         if self.control_center_open && self.controls.view == crate::system_controls::View::Images {
             if !self.image_tools.handle_discard_escape(&ctx) {
                 self.image_tools.handle_detail_escape(&ctx);
@@ -3248,7 +3276,7 @@ impl App {
         let repaint_after=if pet_visible {
             repaint_after.min(self.pet.body_frame_delay().unwrap_or(std::time::Duration::MAX))
         } else { repaint_after };
-        let repaint_after = if self.image_tools.pending() { repaint_after.min(Duration::from_millis(100)) } else { repaint_after };
+        let repaint_after = if self.image_tools.pending() || self.ai_tools.pending() { repaint_after.min(Duration::from_millis(100)) } else { repaint_after };
         let repaint_after = if env.screen_locked || env.fullscreen_hidden {Duration::from_secs(1)} else {repaint_after.max(self.frame_interval())};
         cmds.append(&mut self.pending);
         let next_hit=if side {self.side_hit_rect(win,self.progress(),self.page_height.pos).translate(offset)} else {orient(self.hit_rect(cx,top,self.progress()))};

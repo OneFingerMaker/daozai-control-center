@@ -1,6 +1,6 @@
 # Daozai Control Center
 
-**把系统控制、图片处理和任务进度放进 Windows 灵动岛。**
+**把系统控制、图片处理、AI 操作计划和任务进度放进 Windows 灵动岛。**
 
 由 [OneFingerMaker](https://github.com/OneFingerMaker) 维护的 Windows 桌面工具。收起时查看任务与常驻信息，展开后调节系统、处理图片、取用结果。使用 Rust 与 egui 实现，支持屏幕四边停靠。
 
@@ -11,13 +11,13 @@
 | 版本 | 已包含的内容 |
 | --- | --- |
 | [已发布：Windows 测试版 #4.1](https://github.com/OneFingerMaker/daozai-control-center/releases/tag/windows-test-4-1) | 控制中心、音量、亮度、Wi-Fi、内存清理、系统或自定义截图/录屏、可选性能曲线与实时数据显示平滑 |
-| 当前源码：待验收、未出包 | 工作台入口、图片编辑与导出预设、后台任务筛选和结果取用，以及 30 / 60 / 120 帧设置与兼容渲染最高 60 帧优化 |
+| 当前源码：待验收、未出包 | 工作台入口、图片编辑与导出预设、后台任务筛选和结果取用、DeepSeek／Codex AI 操作助手，以及 30 / 60 / 120 帧设置与兼容渲染最高 60 帧优化 |
 
-**当前下载包尚不包含工作台、图片流程和帧率选择。** 各测试包仍沿用 `v0.6.73` 文件名，请用 Release 标签和随包的 `BUILD-INFO.txt` 区分批次。具体变化见[发布说明](docs/RELEASE_NOTES.md)。
+**当前下载包尚不包含工作台、图片流程、AI 操作助手和帧率选择。** 各测试包仍沿用 `v0.6.73` 文件名，请用 Release 标签和随包的 `BUILD-INFO.txt` 区分批次。具体变化见[发布说明](docs/RELEASE_NOTES.md)。
 
 ## 工作台与系统控制
 
-待发布源码中，展开小岛后点击底部滑杆图标打开**工作台**：直接调音量或静音、截图、录屏、查看任务，也可一键复制最新处理结果，或进入图片处理、开发任务或 AI 额度、专注、置物架和日程。未启用的入口显示“去开启”，点击直达页面管理，由你选择是否启用。
+待发布源码中，展开小岛后点击底部滑杆图标打开**工作台**：直接调音量或静音、截图、录屏、查看任务，也可一键复制最新处理结果，或进入图片处理、AI 操作助手、开发任务或 AI 额度、专注、置物架和日程。未启用的入口显示“去开启”，点击直达页面管理，由你选择是否启用。
 
 工作台的“系统控制”进入原控制中心，音量、亮度、Wi-Fi、内存清理等功能继续保留。当前已发布下载包的底部滑杆仍直接进入控制中心。
 
@@ -65,6 +65,18 @@
 
 图片在本机处理，原件只读，结果作为独立副本保存在数据目录的 `image-results`。清理任务记录不删除结果文件。输入上限为 64 MiB、2400 万像素；压缩后大小取决于格式、内容与参数。队列当前接入图片处理，其他任务来源的方向见[后续功能建议](docs/PRODUCT_DIRECTIONS.md)。
 
+## AI 操作助手
+
+**源码已实现，等待验收与确认出包。** 从 **工作台 → AI 操作助手** 进入，选择 DeepSeek API 或本机 Codex CLI：
+
+```text
+手动描述任务 → AI 生成步骤 → 检查具体参数 → 点击开始执行 → 查看本机执行报告
+```
+
+首版支持读取音量与可调显示器状态、设置音量或静音、调节指定屏幕亮度、处理你明确选择的图片，以及打开计算器、记事本、系统设置和资源管理器。图片使用本机图片工具的三组导出预设，并保留本次选定的打码快照；结果可打开或在文件夹中显示。生成计划不会执行步骤，`Ctrl+Enter` 也只生成计划；执行中可停止后续步骤，已开始的操作等待实际回执。
+
+DeepSeek 使用独立保存的 API Key，Codex 使用你指定的原生 `codex.exe` 及其已有登录。任务文字、工具信息和可调显示器标识会发给所选服务，图片像素与文件路径不会自动上传；首版不提供自由鼠标键盘、任意命令、删除、发送或管理员操作。模型调用按服务商账户规则计费，保存连接设置不代表已连通模型。配置步骤、数据范围和当前验证状态见 [AI 操作助手指南](docs/AI_ASSISTANT.md)。
+
 ## 日常功能
 
 在控制中心和图片流程之外，项目继续保留以下能力，可按需要开关或调整显示顺序。
@@ -98,6 +110,7 @@
 ## 使用与开发文档
 
 - [功能与使用说明](docs/USAGE.md)：操作路径、账号连接和常见问题。
+- [AI 操作助手](docs/AI_ASSISTANT.md)：DeepSeek／Codex 配置、计划确认、图片处理和执行报告。
 - [本项目发布说明](docs/RELEASE_NOTES.md)：已发布批次、待出包功能与验证状态。
 - [后续功能建议](docs/PRODUCT_DIRECTIONS.md)：候选方向及首版范围。
 - [参与开发](CONTRIBUTING.md)：本地开发、代码导航与贡献方式。
@@ -128,7 +141,7 @@ cargo test --locked --all-targets --features record,sdk-js,sdk-material --target
 
 本项目基于 [Renly1994/xiaotang-daozai](https://github.com/Renly1994/xiaotang-daozai) 二次开发，起点为上游 `v0.6.73`（[`f133b4a`](https://github.com/Renly1994/xiaotang-daozai/commit/f133b4abb2974e5b2e7137b9ee7bc182fc3f03b3)）。感谢原作者及贡献者提供的桌面信息岛、系统适配、界面和插件基础；上游版本历史保留在 [CHANGELOG.md](CHANGELOG.md)。
 
-本仓库维护系统控制中心、截图/录屏工具配置、分级内存清理、实时数据显示优化、可配置帧率，以及图片处理与任务流程，并维护自己的使用文档和测试版发布记录。
+本仓库维护系统控制中心、截图/录屏工具配置、分级内存清理、实时数据显示优化、可配置帧率、图片处理与任务流程，以及需要手动确认计划的 AI 操作助手，并维护自己的使用文档和测试版发布记录。
 
 内存清理的分项设计参考 [Mem Reduct](https://github.com/henrypp/memreduct)，采用独立实现，未复制或嵌入其 GPL-3.0 代码。系统缓存调用 [SetSystemFileCacheSize](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-setsystemfilecachesize)，待机内存使用 Windows Native API，接口声明参考 [phnt](https://github.com/winsiderss/phnt/blob/master/ntexapi.h)。
 

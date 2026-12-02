@@ -1274,6 +1274,12 @@ impl eframe::App for Shell {
                         Err(e)=>self.app.say(daozai::tr!("无法选择图片：{}", "Could not select the image: {}";e.code())),
                     }
                 },
+                Cmd::ChooseAiProgram=>{
+                    #[cfg(windows)] match daozai::system::pick_files_for(daozai::tr!("选择 Codex CLI 程序（codex.exe）", "Choose Codex CLI (codex.exe)"), false) {
+                        Ok(files)=>if let Some(path)=files.into_iter().next(){self.app.ai_program_selected(path);},
+                        Err(e)=>self.app.say(daozai::tr!("无法选择 Codex 程序：{}", "Could not choose Codex: {}";e.code())),
+                    }
+                },
                 Cmd::DragFile(p)=>{
                     #[cfg(windows)] if let Err(e)=daozai::system::drag_file(&p){self.app.say(daozai::tr!("无法拖出文件：{}", "Could not drag out the file: {}";e.code()));}
                     ctx.input_mut(|i| i.pointer=Default::default());
