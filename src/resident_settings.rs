@@ -3,9 +3,9 @@ use eframe::egui::{self,Color32,RichText,Rect,Pos2,Vec2};
 
 impl crate::app::App {
     pub(crate) fn resident_order_settings(&mut self,ui:&mut egui::Ui){
-        let defaults=if self.side() {[CLOCK,WEATHER,BLUETOOTH,BATTERY,PERFORMANCE,MUSIC,FOCUS,QUOTA,PET]}
+        let defaults=if self.side() {[CLOCK,WEATHER,BLUETOOTH,BATTERY,PERFORMANCE,MUSIC,FOCUS,QUOTA,PET,IMAGE_TASKS]}
             else if self.settings.show_battery {DEFAULT_ORDER}
-            else {[QUOTA,PET,CLOCK,WEATHER,BATTERY,MUSIC,FOCUS,PERFORMANCE,BLUETOOTH]};
+            else {[QUOTA,PET,CLOCK,WEATHER,BATTERY,MUSIC,FOCUS,PERFORMANCE,BLUETOOTH,IMAGE_TASKS]};
         let default: Vec<_> = defaults.into_iter().map(ResidentItem::Builtin).collect();
         #[cfg(feature="sdk-js")]
         let plugins: Vec<_> = self.plugins.pinned_items().map(|(id, name)| {
@@ -37,6 +37,8 @@ impl crate::app::App {
         layout.add_performance(performance_width);
         let wireless_width=self.wireless_bar_width();
         layout.append_bluetooth(if wireless_width>0.0 {wireless_width}else{24.0});
+        let image_task_badge=self.image_tools.badge();
+        layout.append_image_tasks();
         #[cfg(feature="sdk-js")]
         layout.append_pinned(
             &plugins.iter().map(|(_, _, display)| display.as_ref().map_or(84.0, |display| display.width(156.0))).collect::<Vec<_>>(),
@@ -68,7 +70,10 @@ impl crate::app::App {
         if let Some(extra)=self.weather_pill_extra(ui.ctx()){layout.widen(WEATHER,extra);}
         let strip_id=ui.id();
         let available=ui.available_width();
-        let strip_width=available.max(layout.width*0.75+28.0);
+        // 新增任务项后保留原有预览尺寸，放不下时滚动，避免缩小原有图标。
+        let previous_width=(layout.width-layout.widths[IMAGE_TASKS]-12.0).max(1.0);
+        let preview_scale=((available-28.0)/previous_width).clamp(0.75,1.0);
+        let strip_width=available.max(layout.width*preview_scale+28.0);
         let scroll=strip_width>available+0.5;
         let draw_strip=|ui:&mut egui::Ui| {
             let (stage,_)=ui.allocate_exact_size(Vec2::new(strip_width,100.0),egui::Sense::hover());
@@ -111,7 +116,7 @@ impl crate::app::App {
             }
             let label=|slot|match slot{
                 CLOCK if day.is_some()=>if clock.is_some(){crate::tr!("时间和日期", "Time and date")}else{crate::tr!("日期", "Date")},
-                CLOCK=>crate::tr!("时间", "Time"),BATTERY=>crate::tr!("电脑电量", "Computer Battery"),WEATHER=>crate::tr!("天气", "Weather"),QUOTA=>crate::tr!("AI 额度", "AI usage"),MUSIC=>crate::tr!("音乐", "Music"),FOCUS=>crate::tr!("专注", "Focus"),PERFORMANCE=>crate::tr!("系统性能", "System performance"),BLUETOOTH=>crate::tr!("无线设备电量", "Wireless Battery Levels"),_=>crate::tr!("吉祥物", "Mascot")};
+                CLOCK=>crate::tr!("时间", "Time"),BATTERY=>crate::tr!("电脑电量", "Computer Battery"),WEATHER=>crate::tr!("天气", "Weather"),QUOTA=>crate::tr!("AI 额度", "AI usage"),MUSIC=>crate::tr!("音乐", "Music"),FOCUS=>crate::tr!("专注", "Focus"),PERFORMANCE=>crate::tr!("系统性能", "System performance"),BLUETOOTH=>crate::tr!("无线设备电量", "Wireless Battery Levels"),IMAGE_TASKS=>crate::tr!("图片任务", "Image tasks"),_=>crate::tr!("吉祥物", "Mascot")};
             for (index,slot) in entries {
                 let item=&order[index];
                 #[cfg(feature="sdk-js")]
@@ -141,7 +146,7 @@ impl crate::app::App {
                 let dx=if is_dragged{pointer.map(|p|((p.x-origin.x)/scale-(left+width/2.0)).clamp(-left,layout.width-left-width)).unwrap_or(0.0)}else{0.0};
                 if is_dragged {ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);}
                 else if response.hovered(){ui.painter().rect_filled(rect,6.0,Color32::from_white_alpha(18));}
-                let active=match slot{CLOCK=>clock.is_some()||day.is_some(),BATTERY=>self.settings.show_battery&&self.resident_power.0.is_some(),WEATHER=>weather_snapshot.is_some(),PET=>self.pet_enabled()&&!self.side(),QUOTA=>count>0,MUSIC=>self.media.is_music(),FOCUS=>self.pomo.running,PERFORMANCE=>self.performance_on_bar(),BLUETOOTH=>wireless_width>0.0,
+                let active=match slot{CLOCK=>clock.is_some()||day.is_some(),BATTERY=>self.settings.show_battery&&self.resident_power.0.is_some(),WEATHER=>weather_snapshot.is_some(),PET=>self.pet_enabled()&&!self.side(),QUOTA=>count>0,MUSIC=>self.media.is_music(),FOCUS=>self.pomo.running,PERFORMANCE=>self.performance_on_bar(),BLUETOOTH=>wireless_width>0.0,IMAGE_TASKS=>image_task_badge.is_some(),
                     #[cfg(feature="sdk-js")]
                     _=>plugin.is_some_and(|(_,_,display)|display.is_some()),
                     #[cfg(not(feature="sdk-js"))]
@@ -167,6 +172,7 @@ impl crate::app::App {
                         c.ring(x,15.0,9.0,2.0,theme::GRAY);
                         paint::page_shortcut_icon(&c,crate::app::BLUETOOTH_PAGE,x,15.0,theme::WHITE);
                     },
+                    IMAGE_TASKS=>c.centered_text(x,15.0,image_task_badge.as_deref().unwrap_or(crate::tr!("任务", "Tasks")),11.0,W::Semibold,theme::WHITE,H::Center),
                     QUOTA if count>0=>self.draw_quota_bar(&c,cx,&layout),
                     QUOTA=>{c.ring(x,15.0,10.0,2.0,theme::GRAY);c.text(x,18.0,"AI",7.0,W::Bold,theme::WHITE,H::Center);},
                     #[cfg(feature="sdk-js")]

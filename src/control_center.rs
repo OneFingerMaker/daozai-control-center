@@ -17,7 +17,7 @@ pub(crate) fn owns_scroll(view: View, p: egui::Pos2) -> bool {
         || egui::Rect::from_min_max(egui::pos2(87.0, 65.0), egui::pos2(326.0, 93.0)).contains(p)
         || egui::Rect::from_min_max(egui::pos2(43.0, 170.0), egui::pos2(376.0, 231.0)).contains(p)
 }
-fn button(
+pub(crate) fn button(
     c: &Card,
     x: f32,
     y: f32,
@@ -418,6 +418,7 @@ impl App {
             View::CaptureTools => crate::tr!("截图与录屏", "Capture tools"),
             View::FrameRate => crate::tr!("帧率设置", "Frame rate"),
             View::Metrics => crate::tr!("性能曲线", "Performance charts"),
+            View::Images => crate::tr!("图片与任务", "Images & tasks"),
         };
         c.text(38.0, 25.0, title, 18.0, W::Bold, theme::WHITE, H::Left);
         let back = c
@@ -444,6 +445,7 @@ impl App {
                 View::CaptureTools => self.control_capture_tools(c, cmds),
                 View::FrameRate => self.control_frame_rate(c),
                 View::Metrics => self.control_metrics(c),
+                View::Images => self.draw_image_tools(c, cmds),
                 _ => {}
             }
             return;
@@ -612,12 +614,15 @@ impl App {
             c,
             43.0,
             169.0,
-            333.0,
+            233.0,
             crate::tr!("屏幕亮度 · 选择显示器", "Brightness · choose a display"),
             "control-center-displays",
             true,
         ) {
             self.controls.show(View::Displays);
+        }
+        if button(c, 284.0, 169.0, 92.0, crate::tr!("图片任务", "Images"), "control-image-tools", true) {
+            self.show_image_tools();
         }
         self.control_brightness(c, 197.0, cmds);
         for (x, view, title, id) in [

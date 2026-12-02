@@ -760,6 +760,8 @@ impl App {
             self.page_clipboard(c, &header, env, cmds);
             return;
         }
+        c.text(43.0,121.0,crate::tr!("图片处理", "Images"),size::SMALL,W::Regular,theme::GRAY,H::Left);
+        if c.hit(43.0,108.0,80.0,18.0,"shelf-image-tools").clicked(){self.show_image_tools();}
         header.text(344.0,23.0,crate::tr!("添加", "Add"),size::SMALL,W::Regular,theme::GRAY,H::Right);
         if header.hit(311.0,8.0,38.0,22.0,"shelf-add").on_hover_text(crate::tr!("从电脑选择文件", "Choose files from your computer")).clicked(){cmds.push(Cmd::AddFiles);}
         if n>5 {c.text(209.5,121.0,&crate::tr!("{first}–{last} / {n} · 滚轮查看", "{first}–{last} / {n} · Scroll for more"; first=self.shelf_first+1,last=(self.shelf_first+5).min(n)),10.5,W::Regular,theme::DIM,H::Center);}
@@ -873,6 +875,7 @@ impl App {
                 if ui.button(crate::tr!("打开", "Open")).clicked(){if p.exists(){cmds.push(Cmd::Open(p.clone()));}ui.close_menu();}
                 if ui.button(crate::tr!("在文件夹中显示", "Show in folder")).clicked(){cmds.push(Cmd::Reveal(p.clone()));ui.close_menu();}
                 if ui.button(crate::tr!("复制完整路径", "Copy full path")).clicked(){cmds.push(Cmd::Copy(p.display().to_string()));ui.close_menu();}
+                if crate::image_task_ui::supported_path(p) && ui.button(crate::tr!("处理图片", "Process image")).clicked(){self.import_image_files(vec![p.clone()]);ui.close_menu();}
                 if ui.button(crate::tr!("从置物架移除", "Remove from shelf")).clicked(){delete=true;ui.close_menu();}
                 self.shelf_menu_rect=Some(egui::Frame::menu(ui.style()).widget_rect(ui.min_rect()));
             });

@@ -530,6 +530,7 @@ fn control_center_new_controls_fit_all_docks_and_render_device_previews() {
                 View::CaptureTools => &["capture-save"],
                 View::FrameRate => &[],
                 View::Metrics => &[],
+                View::Images => &["image-tab-editor", "image-tab-tasks", "image-import"],
             };
             for &id in ids {
                 let r = h
