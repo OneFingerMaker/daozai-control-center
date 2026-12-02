@@ -20,6 +20,7 @@ pub enum View {
     Wifi,
     Memory,
     SystemMemory,
+    CaptureTools,
     Metrics,
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -167,6 +168,9 @@ pub struct State {
     pub read: [bool; 3],
     pub first: usize,
     pub editing: bool,
+    pub capture_kind: crate::system_capture::Kind,
+    pub capture_drafts: [crate::system_capture::Tool; 2],
+    pub capture_message: Option<Result<(), String>>,
 }
 impl State {
     pub fn clear_input(&mut self) {
@@ -253,7 +257,7 @@ impl State {
             View::Displays => vec![0],
             View::Wifi => vec![1],
             View::Memory | View::SystemMemory => vec![2],
-            View::Metrics => vec![],
+            View::Metrics | View::CaptureTools => vec![],
         };
         lanes
             .into_iter()

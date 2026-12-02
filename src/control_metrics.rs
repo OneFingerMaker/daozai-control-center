@@ -129,7 +129,8 @@ impl App {
                 H::Left,
             );
             let value = if fresh {
-                graph.read(&self.performance.latest)
+                self.performance
+                    .smooth_latest(|r| graph.read(r), Instant::now())
             } else {
                 None
             };
@@ -212,6 +213,45 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn new_samples_blend_without_modifying_history_or_filling_missing_data() {
+        let now = Instant::now();
+        let mut monitor = crate::performance::Monitor::default();
+        monitor.received_at = Some(now);
+        monitor.history.push_back((
+            now - Duration::from_secs(1),
+            Reading {
+                cpu: Some(10.),
+                ..Default::default()
+            },
+        ));
+        monitor.history.push_back((
+            now,
+            Reading {
+                cpu: Some(90.),
+                ..Default::default()
+            },
+        ));
+        assert_eq!(monitor.smooth_latest(|r| r.cpu, now), Some(10.));
+        assert_eq!(
+            monitor.smooth_latest(|r| r.cpu, now + Duration::from_millis(125)),
+            Some(50.)
+        );
+        assert_eq!(
+            monitor.smooth_latest(|r| r.cpu, now + Duration::from_millis(250)),
+            Some(90.)
+        );
+        assert_eq!(monitor.history.back().unwrap().1.cpu, Some(90.));
+        monitor.history.back_mut().unwrap().1.cpu = None;
+        assert_eq!(monitor.smooth_latest(|r| r.cpu, now), None);
+        monitor.history.back_mut().unwrap().1.cpu = Some(90.);
+        monitor.history.front_mut().unwrap().0 = now - Duration::from_secs(4);
+        assert_eq!(
+            monitor.smooth_latest(|r| r.cpu, now),
+            Some(90.),
+            "do not bridge a sampling gap"
+        );
+    }
     #[test]
     fn charts_use_percentages_and_preserve_unavailable_data() {
         let mut r = Reading {

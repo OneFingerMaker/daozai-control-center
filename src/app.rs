@@ -229,6 +229,7 @@ pub enum Cmd {
     ToggleMute,
     /// 打开 Windows 自带的截图或区域录屏界面。
     SystemCapture(crate::system_capture::Kind),
+    ChooseCaptureTool(crate::system_capture::Kind),
     Control(crate::system_controls::Action),
     /// 音量命令携带点击时的播放器身份，避免切换歌曲来源后误调其他应用。
     MusicVolume(Transport,String),
@@ -1883,6 +1884,28 @@ impl App {
         self.h.target = self.expanded_height();
     }
 
+    pub fn capture_tool_file(
+        &mut self,
+        kind: crate::system_capture::Kind,
+        result: Result<Option<std::path::PathBuf>, String>,
+        now: f64,
+    ) {
+        // 原生选择器可能打开很久，返回后给用户完整的保存时间，并保留未保存的草稿。
+        self.show_control_center();
+        self.controls.show(crate::system_controls::View::CaptureTools);
+        self.controls.capture_kind = kind;
+        self.forced_open_until = now + 4.0;
+        match result {
+            Ok(Some(path)) => {
+                self.controls.capture_drafts[kind.index()].program =
+                    path.to_string_lossy().into_owned();
+                self.controls.capture_message = None;
+            }
+            Ok(None) => {}
+            Err(error) => self.controls.capture_message = Some(Err(error)),
+        }
+    }
+
     pub fn capture_failed(&mut self, message: impl Into<String>) {
         self.show_control_center();
         self.say(message);
@@ -2547,6 +2570,7 @@ impl App {
         let performance_detail=performance_visible && self.open && self.page==PERFORMANCE_PAGE && !self.control_center_open;
         let resident_power=if performance_requested && performance_visible && !self.open { self.settings.performance_visible_metrics() & crate::performance::Metric::POWER_MASK } else {0};
         self.performance.tick_requested(self.module_on(PERFORMANCE_PAGE)||control_charts,performance_visible,performance_detail,self.module_on(PERFORMANCE_PAGE)&&self.settings.performance_temperature,resident_power,&ctx);
+        let performance_repaint = self.performance_frame_delay(performance_visible, std::time::Instant::now());
         // 鼠标移开收起再移回来，接着看刚才的详情；切到别的页面才回到设置里的起始页。
         if self.page!=PERFORMANCE_PAGE {self.performance.view=None;}
         if self.performance_on_bar() {layout.add_performance(self.settings.performance_bar.width(self.live_performance_metrics(),&self.settings.performance_metric_order));}
@@ -3169,9 +3193,10 @@ impl App {
         };
         #[cfg(not(feature="sdk-js"))]
         let (pinned_repaint, pinned_animating, pinned_animation_ended) = (None,false,false);
-        let animating=transitioning || ambient || canvas_animating || pinned_animating || pet_visible && self.pet.state!=PetState::Sleeping;
+        let animating=transitioning || ambient || performance_repaint.is_some() || canvas_animating || pinned_animating || pet_visible && self.pet.state!=PetState::Sleeping;
         // 交互形变保持 60 帧，媒体 30 帧；小表情 20 帧，睡眠 10 帧，静态界面每秒核对提醒。
         let repaint_after=std::time::Duration::from_secs_f64(if transitioning{1.0/60.0}else if ambient{1.0/30.0}else if pet_visible{if self.pet.state==PetState::Sleeping{0.1}else{0.05}}else{1.0})
+            .min(performance_repaint.unwrap_or(std::time::Duration::MAX))
             .min(canvas_repaint.unwrap_or(std::time::Duration::MAX))
             .min(pinned_repaint.unwrap_or(std::time::Duration::MAX));
         #[cfg(feature="sdk-js")]

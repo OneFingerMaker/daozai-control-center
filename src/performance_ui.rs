@@ -198,20 +198,26 @@ fn sum2(values: [Option<f32>; 2]) -> Option<f32> {
         [a, b] => Some(a.unwrap_or(0.) + b.unwrap_or(0.)),
     }
 }
-fn resident_value(m: Metric, r: &Reading) -> String {
+fn resident_smooth(c: &Card, m: Metric, value: Option<f32>) -> Option<f32> {
+    value.filter(|v| v.is_finite()).map(|v| if c.live {
+        c.ui.ctx().animate_value_with_time(egui::Id::new(("resident-performance-value", m.bit())), v, 0.25)
+    } else { v })
+}
+fn resident_value(c: &Card, m: Metric, r: &Reading) -> String {
+    let smooth = |value| resident_smooth(c, m, value);
     match m {
-        Metric::Cpu => percent(r.cpu),
-        Metric::CpuPower => r.cpu_watts.map_or_else(|| "—".into(), |w| format!("{w:.1} W")),
-        Metric::GpuPower => r.gpu_watts.map_or_else(|| "—".into(), |w| format!("{w:.1} W")),
-        Metric::CpuTemp => r.cpu_temp.map_or_else(|| "—".into(), |t| format!("{t:.0}°C")),
-        Metric::Gpu => percent(r.gpu),
-        Metric::Ram => percent(r.ram()),
-        Metric::Vram => r.video_memory.map_or_else(|| "—".into(), |(used, _)| format!("{:.1} GB", used as f64 / GB)),
-        Metric::GpuTemp => r.gpu_temp.map_or_else(|| "—".into(), |t| format!("{t:.0}°C")),
-        Metric::Download => speed(r.network[0]),
-        Metric::Upload => speed(r.network[1]),
-        Metric::Read => speed(r.disk[0]),
-        Metric::Write => speed(r.disk[1]),
+        Metric::Cpu => percent(smooth(r.cpu)),
+        Metric::CpuPower => smooth(r.cpu_watts).map_or_else(|| "—".into(), |w| format!("{w:.1} W")),
+        Metric::GpuPower => smooth(r.gpu_watts).map_or_else(|| "—".into(), |w| format!("{w:.1} W")),
+        Metric::CpuTemp => smooth(r.cpu_temp).map_or_else(|| "—".into(), |t| format!("{t:.0}°C")),
+        Metric::Gpu => percent(smooth(r.gpu)),
+        Metric::Ram => percent(smooth(r.ram())),
+        Metric::Vram => smooth(r.video_memory.map(|(used, _)| used as f32 / GB as f32)).map_or_else(|| "—".into(), |v| format!("{v:.1} GB")),
+        Metric::GpuTemp => smooth(r.gpu_temp).map_or_else(|| "—".into(), |t| format!("{t:.0}°C")),
+        Metric::Download => speed(smooth(r.network[0])),
+        Metric::Upload => speed(smooth(r.network[1])),
+        Metric::Read => speed(smooth(r.disk[0])),
+        Metric::Write => speed(smooth(r.disk[1])),
     }
 }
 fn resident_metric_label(m: Metric, r: &Reading) -> &'static str {
@@ -244,7 +250,7 @@ fn paint_rate_column(c: &Card, left: f32, rates: [Metric; 2], r: &Reading) {
     for (i, m) in rates.into_iter().enumerate() {
         let y = 9.5 + i as f32 * 11.5;
         c.centered_text(left, y, m.rate_label().unwrap(), 8.5, W::Bold, metric_color(m), H::Left);
-        c.centered_text(left + 60., y, &resident_value(m, r), 9.5, W::Bold, INK, H::Right);
+        c.centered_text(left + 60., y, &resident_value(c, m, r), 9.5, W::Bold, INK, H::Right);
     }
 }
 
@@ -550,6 +556,13 @@ fn neon(c: &Card, pts: &[(f32, f32)], width: f32, color: Color32) {
 }
 
 impl App {
+    pub(crate) fn performance_frame_delay(&self, visible: bool, now: Instant) -> Option<std::time::Duration> {
+        let (at, _) = self.performance.history.back()?;
+        if !visible || now.saturating_duration_since(*at) >= std::time::Duration::from_secs(3) { return None; }
+        let chart = !self.open && matches!(self.settings.performance_bar, BarStyle::Pulse | BarStyle::Dashboard);
+        let changing = now.saturating_duration_since(self.performance.received_at.unwrap_or(*at)) < std::time::Duration::from_millis(450);
+        (self.open || self.performance_on_bar() && (chart || changing)).then_some(std::time::Duration::from_secs_f64(1. / 60.))
+    }
     pub(crate) fn performance_bar_enabled(&self) -> bool {
         self.module_on(PERFORMANCE_PAGE) && self.settings.show_performance && !self.effective_minimal()
     }
@@ -602,7 +615,7 @@ impl App {
         let now = Instant::now();
         let mut runs: Vec<Vec<(f32, f32)>> = Vec::new();
         let mut last: Option<Instant> = None;
-        for (at, sample) in &self.performance.history {
+        for (index, (at, sample)) in self.performance.history.iter().enumerate() {
             let age = now.saturating_duration_since(*at).as_secs_f32();
             if age > seconds {
                 continue;
@@ -611,6 +624,9 @@ impl App {
                 last = None;
                 continue;
             };
+            let v = if index + 1 == self.performance.history.len() {
+                self.performance.smooth_latest(&value, now).unwrap_or(v)
+            } else { v };
             let f = (v / max).clamp(0., 1.);
             let p = (x + w * (1. - age / seconds), if down { y + h * f } else { y + h * (1. - f) });
             match last.filter(|t| at.saturating_duration_since(*t).as_secs_f32() < 2.5) {
@@ -720,7 +736,8 @@ impl App {
                     }
                 }
                 None => {
-                    let f = (load / 100.).clamp(0., 1.);
+                    let shown = if c.live { ctx.animate_value_with_time(egui::Id::new(("performance-core", i)), *load, 0.25) } else { *load };
+                    let f = (shown / 100.).clamp(0., 1.);
                     c.fill(bx, y, bar, h, bar / 2., Color32::from_rgb(30, 38, 40));
                     if f > 0.01 {
                         let lh = (h * f).max(bar);
@@ -748,7 +765,7 @@ impl App {
                     if let Some(second) = second {
                         for (m, y) in [(first, 9.5), (second, 21.)] {
                             let label = m.rate_label().unwrap_or_else(|| resident_metric_label(m, r));
-                            let value = resident_value(m, r);
+                            let value = resident_value(c, m, r);
                             let value_width = width - 9. - c.text_w(label, 8., W::Semibold);
                             let size = 9. * (value_width / c.text_w(&value, 9., W::Bold)).min(1.);
                             c.centered_text(left + 2., y, label, 8., W::Semibold, metric_color(m), H::Left);
@@ -756,7 +773,7 @@ impl App {
                         }
                     } else {
                         let cx = left + width / 2.;
-                        let value = resident_value(first, r);
+                        let value = resident_value(c, first, r);
                         let size = 12. * ((width - 8.) / c.text_w(&value, 12., W::Bold)).min(1.);
                         c.centered_text(cx, 8.5, resident_metric_label(first, r), 8., W::Semibold, metric_color(first), H::Center);
                         c.centered_text(cx, 20.5, &value, size, W::Bold, INK, H::Center);
@@ -776,7 +793,7 @@ impl App {
                 }
                 for i in 0..3 {
                     let left = left_edge + if dashboard { 30. } else { 1. } + i as f32 * 49.;
-                    let value = metric(r, i);
+                    let value = resident_smooth(c, [Metric::Cpu, Metric::Gpu, Metric::Ram][i], metric(r, i));
                     gauge(c, left + 8., 15., 7., 2.2, value, COLORS[i], false);
                     c.centered_text(left + 8., 15., LETTERS[i], 7.5, W::Bold, COLORS[i], H::Center);
                     c.centered_text(left + 19., 15., &percent(value), 11., W::Bold, INK, H::Left);
@@ -785,12 +802,12 @@ impl App {
             BarStyle::Cores => {
                 let left = x - BarStyle::Cores.width(0, &[]) / 2.;
                 c.centered_text(left + 2., 8.5, "CPU", 8., W::Semibold, CPU_COLOR, H::Left);
-                c.centered_text(left + 2., 20.5, &percent(r.cpu), 12., W::Bold, INK, H::Left);
+                c.centered_text(left + 2., 20.5, &percent(resident_smooth(c, Metric::Cpu, r.cpu)), 12., W::Bold, INK, H::Left);
                 self.core_bars(c, [left + 40., 6., 64., 18.], 16, None);
             }
             BarStyle::Pulse => {
                 c.centered_text(x - 38., 8.5, "CPU", 8., W::Semibold, CPU_COLOR, H::Left);
-                c.centered_text(x - 38., 20.5, &percent(r.cpu), 12., W::Bold, INK, H::Left);
+                c.centered_text(x - 38., 20.5, &percent(resident_smooth(c, Metric::Cpu, r.cpu)), 12., W::Bold, INK, H::Left);
                 c.seg((x - 3., 22.5), (x + 37., 22.5), 1., GRID);
                 if let Some(p) = self.plot(c, |s| s.cpu, [x - 3., 7., 40., 15.], 16., 100., CPU_COLOR, 1.5, 0.4, false, false) {
                     c.circle(p.0, p.1, 1.8, CPU_COLOR);
@@ -800,7 +817,7 @@ impl App {
                 for (i, metric) in Metric::RATE_PAIRS[0].into_iter().enumerate() {
                     let cy = 9.5 + i as f32 * 11.5;
                     c.centered_text(x - 40., cy, metric.rate_label().unwrap(), 11., W::Bold, metric_color(metric), H::Left);
-                    c.centered_text(x + 40., cy, &resident_value(metric, r), 10.5, W::Bold, INK, H::Right);
+                    c.centered_text(x + 40., cy, &resident_value(c, metric, r), 10.5, W::Bold, INK, H::Right);
                 }
             }
         }
@@ -825,7 +842,7 @@ impl App {
         let top = y - height / 2.;
         // 一只小圆环：环里是 C / G / M，下面是百分比。
         let ring = |c: &Card, cy: f32, i: usize| {
-            let value = metric(&r, i);
+            let value = resident_smooth(c, [Metric::Cpu, Metric::Gpu, Metric::Ram][i], metric(&r, i));
             gauge(c, x, cy, 7., 2.2, value, COLORS[i], false);
             c.centered_text(x, cy, LETTERS[i], 7.5, W::Bold, COLORS[i], H::Center);
             c.centered_text(x, cy + 14., &percent(value), 9., W::Bold, INK, H::Center);
@@ -834,7 +851,7 @@ impl App {
         let pair = |c: &Card, cy: f32, rates: [Metric; 2]| {
             for (i, m) in rates.into_iter().enumerate() {
                 let row = cy + i as f32 * 11.;
-                let value = resident_value(m, &r).replace("B/s", "").replace(' ', "");
+                let value = resident_value(c, m, &r).replace("B/s", "").replace(' ', "");
                 let size = 8.5 * (22. / c.text_w(&value, 8.5, W::Bold)).min(1.);
                 c.centered_text(x - 15., row, m.rate_label().unwrap(), 7.5, W::Bold, metric_color(m), H::Left);
                 c.centered_text(x + 16., row, &value, size, W::Bold, INK, H::Right);
@@ -842,7 +859,7 @@ impl App {
         };
         let cpu_label = |c: &Card, top: f32| {
             c.centered_text(x, top + 6., "CPU", 7.5, W::Semibold, CPU_COLOR, H::Center);
-            c.centered_text(x, top + 17., &percent(r.cpu), 10., W::Bold, INK, H::Center);
+            c.centered_text(x, top + 17., &percent(resident_smooth(c, Metric::Cpu, r.cpu)), 10., W::Bold, INK, H::Center);
         };
         match self.settings.performance_bar {
             BarStyle::Custom => {
@@ -852,7 +869,7 @@ impl App {
                     if let Some(second) = second {
                         pair(c, top + 6., [first, second]);
                     } else {
-                        let value = resident_value(first, &r).replace(' ', "");
+                        let value = resident_value(c, first, &r).replace(' ', "");
                         let size = 10. * (30. / c.text_w(&value, 10., W::Bold)).min(1.);
                         c.centered_text(x, top + 6., resident_metric_label(first, &r), 7.5, W::Semibold, metric_color(first), H::Center);
                         c.centered_text(x, top + 16., &value, size, W::Bold, INK, H::Center);
@@ -1271,7 +1288,7 @@ impl App {
             };
             (label, temperature(r.cpu_temp), temperature_color(r.cpu_temp))
         });
-        let power_row = (crate::tr!("封装功耗", "Package power"), resident_value(Metric::CpuPower, r), INK);
+        let power_row = (crate::tr!("封装功耗", "Package power"), resident_value(c, Metric::CpuPower, r), INK);
         self.hero_rows(c, temperature_row.into_iter().chain(std::iter::once(power_row)).chain([
             (crate::tr!("频率", "Clock"), r.cpu_mhz.map_or_else(|| "—".into(), |m| format!("{:.2} GHz", m / 1000.)), INK),
             (crate::tr!("用户态", "User"), percent(user), INK),

@@ -221,6 +221,138 @@ fn control_center_memory_trims_only_explicitly_selected_process_identities() {
 }
 
 #[test]
+fn control_center_capture_tools_save_independently_and_restore_windows_defaults() {
+    use crate::system_capture::{Kind, Mode};
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    devices(&mut h);
+    h.app.show_control_center();
+    h.hover(H::local(150.0, 60.0), 1.0);
+    click_control(&mut h, "control-capture-settings");
+    h.frame(vec![]);
+    assert_eq!(h.app.controls.view, View::CaptureTools);
+    assert_eq!(h.app.settings.screenshot_tool.mode, Mode::System);
+    click_control(&mut h, ("capture-mode", 2));
+    h.app.controls.capture_drafts[0].shortcut = "Ctrl+Alt+A".into();
+    click_control(&mut h, "capture-save");
+    assert_eq!(h.app.settings.screenshot_tool.mode, Mode::Shortcut);
+    click_control(&mut h, ("capture-kind", 1usize));
+    click_control(&mut h, ("capture-mode", 1));
+    h.frame(vec![]);
+    h.cmds.clear();
+    click_control(&mut h, "capture-browse");
+    assert!(h.cmds.contains(&Cmd::ChooseCaptureTool(Kind::Recording)));
+    let path = std::env::temp_dir().join("record tool.exe");
+    h.app
+        .capture_tool_file(Kind::Recording, Ok(Some(path.clone())), h.t);
+    h.app.controls.capture_drafts[1].arguments = "--name \"my video\" --path=C:\\视频".into();
+    click_control(&mut h, "capture-save");
+    let loaded = crate::model::Settings::load();
+    assert_eq!(loaded.screenshot_tool.shortcut, "Ctrl+Alt+A");
+    assert_eq!(loaded.recording_tool, h.app.controls.capture_drafts[1]);
+    assert_eq!(loaded.recording_tool.program, path.to_string_lossy());
+    h.cursor = None;
+    h.t += 60.0; // 模拟原生选择器停留一分钟；App 内的上一帧时间仍是旧值。
+    h.app.capture_tool_file(Kind::Recording, Ok(None), h.t);
+    h.frame(vec![]);
+    assert!(h.app.open, "returning from a long file dialog leaves time to save");
+    assert_eq!(
+        h.app.controls.capture_drafts[1].program,
+        loaded.recording_tool.program
+    );
+    click_control(&mut h, ("capture-mode", 2));
+    h.app.controls.capture_drafts[1].shortcut = "Ctrl+Ctrl+R".into();
+    click_control(&mut h, "capture-save");
+    assert!(matches!(h.app.controls.capture_message, Some(Err(_))));
+    assert_eq!(h.app.settings.recording_tool.mode, Mode::Program);
+    click_control(&mut h, ("capture-mode", 0));
+    click_control(&mut h, "capture-save");
+    assert_eq!(
+        crate::model::Settings::load().recording_tool.mode,
+        Mode::System
+    );
+    assert_eq!(
+        crate::model::Settings::load().screenshot_tool.mode,
+        Mode::Shortcut
+    );
+}
+
+#[test]
+fn control_center_realtime_views_request_smooth_frames_and_stop_when_hidden() {
+    use std::time::{Duration, Instant};
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    devices(&mut h);
+    h.app.settings.pet = false;
+    h.app.show_control_center();
+    h.app.settings.control_graphs = 7;
+    h.app.controls.show(View::Metrics);
+    h.hover(H::local(160.0, 110.0), 3.0);
+    let now = Instant::now();
+    h.app.performance.history.push_back((
+        now,
+        crate::performance::Reading {
+            cpu: Some(20.0),
+            ..Default::default()
+        },
+    ));
+    h.frame(vec![]);
+    assert!(
+        h.repaint_after <= Duration::from_secs_f64(1.0 / 60.0),
+        "charts cadence: {:?}",
+        h.repaint_after
+    );
+    h.app.settings.control_graphs = 0;
+    for _ in 0..90 {
+        h.frame(vec![]);
+    }
+    assert!(
+        h.repaint_after >= Duration::from_millis(100),
+        "hidden charts must stop continuous repaint"
+    );
+    h.app.control_center_open = false;
+    h.app.settings.visible_pages[crate::app::PERFORMANCE_PAGE] = true;
+    h.app.show_page(crate::app::PERFORMANCE_PAGE);
+    h.hover(H::local(160.0, 110.0), 3.0);
+    h.frame(vec![]);
+    assert!(
+        h.repaint_after <= Duration::from_secs_f64(1.0 / 60.0),
+        "original performance cadence: {:?}",
+        h.repaint_after
+    );
+    h.app.open = false;
+    h.app.settings.performance_bar = crate::performance::BarStyle::Pulse;
+    h.app.performance.history.back_mut().unwrap().0 = now - Duration::from_secs(1);
+    h.app.performance.received_at = Some(now - Duration::from_secs(1));
+    assert!(
+        h.app.performance_frame_delay(true, now).is_some(),
+        "collapsed mini-chart also scrolls smoothly"
+    );
+    h.app.settings.performance_bar = crate::performance::BarStyle::Custom;
+    assert_eq!(
+        h.app.performance_frame_delay(true, now),
+        None,
+        "settled numeric bar returns to idle"
+    );
+    h.app.performance.received_at = Some(now);
+    assert!(
+        h.app.performance_frame_delay(true, now).is_some(),
+        "new numeric values get a short smooth transition"
+    );
+    assert_eq!(
+        h.app.performance_frame_delay(false, now),
+        None,
+        "locked/fullscreen-hidden views do not animate"
+    );
+    h.app.performance.history.back_mut().unwrap().0 = now - Duration::from_secs(4);
+    assert_eq!(
+        h.app.performance_frame_delay(true, now),
+        None,
+        "stale data stops continuous animation"
+    );
+}
+
+#[test]
 fn control_center_system_cleanup_requires_explicit_click_and_keeps_original_navigation() {
     use crate::system_controls::admin_memory::Selection;
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -277,7 +409,10 @@ fn control_center_new_controls_fit_all_docks_and_render_device_previews() {
             View::Wifi,
             View::Memory,
             View::SystemMemory,
+            View::CaptureTools,
         ] {
+            // 每页单独展开，避免累计预览超过四秒后按正常规则自动收起。
+            h.app.show_control_center();
             h.app.controls.show(view);
             for _ in 0..90 {
                 super::frame_control_draw(&mut h, None, vec![]);
@@ -306,6 +441,7 @@ fn control_center_new_controls_fit_all_docks_and_render_device_previews() {
                     "control-system-both",
                     "control-system-refresh",
                 ],
+                View::CaptureTools => &["capture-save"],
                 View::Metrics => &[],
             };
             for &id in ids {
@@ -338,6 +474,7 @@ fn control_center_new_controls_fit_all_docks_and_render_device_previews() {
             ("wifi", View::Wifi),
             ("memory", View::Memory),
             ("system-memory", View::SystemMemory),
+            ("capture-tools", View::CaptureTools),
         ] {
             let mut h = H::new();
             devices(&mut h);
@@ -355,6 +492,15 @@ fn control_center_new_controls_fit_all_docks_and_render_device_previews() {
                     available_before: Some(6 * 1024 * 1024 * 1024),
                     available_after: Some(7 * 1024 * 1024 * 1024),
                 });
+            }
+            if view == View::CaptureTools {
+                use crate::system_capture::{Mode, Tool};
+                h.app.controls.capture_drafts[0] = Tool {
+                    mode: Mode::Program,
+                    program: "C:\\Capture Tools\\My Capture.exe".into(),
+                    arguments: "--capture region".into(),
+                    ..Default::default()
+                };
             }
             let mut raster = super::feature_raster();
             super::shoot_feature(

@@ -63,7 +63,249 @@ fn status(c: &Card, state: &sys::State, lane: usize) {
     }
 }
 
+fn capture_input(
+    c: &Card,
+    value: &mut String,
+    y: f32,
+    width: f32,
+    id: &str,
+    hint: &str,
+) -> egui::Response {
+    let rect = c.rect(43.0, y, width, 27.0);
+    let mut ui = egui::Ui::new(
+        c.ui.ctx().clone(),
+        egui::Id::new((id, c.live)),
+        egui::UiBuilder::new()
+            .layer_id(c.painter.layer_id())
+            .max_rect(rect)
+            .style(c.ui.style().clone()),
+    );
+    ui.set_clip_rect(c.painter.clip_rect());
+    ui.set_opacity(c.painter.opacity());
+    if !c.live {
+        ui.disable();
+    }
+    ui.put(
+        rect,
+        egui::TextEdit::singleline(value)
+            .id(egui::Id::new(id))
+            .font(c.font(11.0, W::Regular))
+            .hint_text(hint),
+    )
+}
+
 impl App {
+    fn control_capture_tools(&mut self, c: &Card, cmds: &mut Vec<Cmd>) {
+        use crate::system_capture::Mode;
+        self.controls.editing = false;
+        for (i, kind) in [Kind::Screenshot, Kind::Recording].into_iter().enumerate() {
+            if button(
+                c,
+                43.0 + i as f32 * 171.0,
+                40.0,
+                162.0,
+                &format!(
+                    "{}{}",
+                    if self.controls.capture_kind == kind {
+                        "• "
+                    } else {
+                        ""
+                    },
+                    kind.label()
+                ),
+                ("capture-kind", i),
+                true,
+            ) {
+                self.controls.capture_kind = kind;
+                self.controls.capture_message = None;
+            }
+        }
+        let kind = self.controls.capture_kind;
+        for (i, mode, label) in [
+            (0, Mode::System, crate::tr!("系统自带", "Windows")),
+            (1, Mode::Program, crate::tr!("第三方程序", "Program")),
+            (2, Mode::Shortcut, crate::tr!("自定义快捷键", "Shortcut")),
+        ] {
+            if button(
+                c,
+                43.0 + i as f32 * 113.0,
+                76.0,
+                107.0,
+                &format!(
+                    "{}{}",
+                    if self.controls.capture_drafts[kind.index()].mode == mode {
+                        "• "
+                    } else {
+                        ""
+                    },
+                    label
+                ),
+                ("capture-mode", i),
+                true,
+            ) {
+                self.controls.capture_drafts[kind.index()].mode = mode;
+                self.controls.capture_message = None;
+            }
+        }
+        let tool = &mut self.controls.capture_drafts[kind.index()];
+        let mut inputs = vec![];
+        match tool.mode {
+            Mode::System => {
+                line(
+                    c,
+                    140.0,
+                    &format!("Windows · {}", kind.shortcut()),
+                    theme::CYAN,
+                );
+                line(
+                    c,
+                    167.0,
+                    crate::tr!(
+                        "使用 Windows 自带截图工具",
+                        "Use the built-in Windows Snipping Tool"
+                    ),
+                    theme::GRAY,
+                );
+                if kind == Kind::Recording {
+                    line(
+                        c,
+                        189.0,
+                        crate::tr!(
+                            "区域录屏需要 Windows 11 和新版截图工具",
+                            "Recording needs Windows 11 and updated Snipping Tool"
+                        ),
+                        theme::GRAY,
+                    );
+                }
+            }
+            Mode::Program => {
+                line(
+                    c,
+                    125.0,
+                    crate::tr!("程序完整路径", "Program path"),
+                    theme::GRAY,
+                );
+                inputs.push(capture_input(
+                    c,
+                    &mut tool.program,
+                    134.0,
+                    245.0,
+                    "capture-program",
+                    "C:\\…\\Tool.exe",
+                ));
+                if button(
+                    c,
+                    296.0,
+                    134.0,
+                    80.0,
+                    crate::tr!("选择…", "Browse…"),
+                    "capture-browse",
+                    true,
+                ) {
+                    cmds.push(Cmd::ChooseCaptureTool(kind));
+                }
+                line(
+                    c,
+                    184.0,
+                    crate::tr!("启动参数（可留空）", "Arguments (optional)"),
+                    theme::GRAY,
+                );
+                inputs.push(capture_input(
+                    c,
+                    &mut tool.arguments,
+                    193.0,
+                    333.0,
+                    "capture-arguments",
+                    crate::tr!("按工具说明填写参数", "Use arguments documented by the tool"),
+                ));
+                line(
+                    c,
+                    246.0,
+                    crate::tr!(
+                        "留空仅启动程序；自动截图/录屏由工具决定",
+                        "Empty arguments just open the app; capture depends on the tool"
+                    ),
+                    theme::GRAY,
+                );
+            }
+            Mode::Shortcut => {
+                line(
+                    c,
+                    125.0,
+                    crate::tr!("第三方工具的全局快捷键", "The tool's global shortcut"),
+                    theme::GRAY,
+                );
+                inputs.push(capture_input(
+                    c,
+                    &mut tool.shortcut,
+                    134.0,
+                    333.0,
+                    "capture-shortcut",
+                    "F1 / Ctrl+Alt+A / PrintScreen",
+                ));
+                line(
+                    c,
+                    189.0,
+                    crate::tr!(
+                        "工具需先运行，并设置为相同的快捷键",
+                        "Start the tool first and configure the same global shortcut"
+                    ),
+                    theme::GRAY,
+                );
+                line(
+                    c,
+                    213.0,
+                    crate::tr!(
+                        "发送快捷键不代表已经开始录制",
+                        "Sending a shortcut does not confirm recording started"
+                    ),
+                    theme::GRAY,
+                );
+            }
+        }
+        self.controls.editing = inputs.iter().any(|r| r.has_focus());
+        if inputs.iter().any(|r| r.gained_focus()) {
+            cmds.push(Cmd::Focus);
+        }
+        if inputs.iter().any(|r| r.changed()) {
+            self.controls.capture_message = None;
+        }
+        if button(
+            c,
+            43.0,
+            265.0,
+            333.0,
+            &format!("{}{}", crate::tr!("保存", "Save "), kind.label()),
+            "capture-save",
+            true,
+        ) {
+            let result = tool.validate();
+            if result.is_ok() {
+                if kind == Kind::Screenshot {
+                    self.settings.screenshot_tool = tool.clone();
+                } else {
+                    self.settings.recording_tool = tool.clone();
+                }
+                self.settings.save();
+            }
+            self.controls.capture_message = Some(result);
+        }
+        if let Some(result) = &self.controls.capture_message {
+            match result {
+                Ok(()) => line(
+                    c,
+                    314.0,
+                    crate::tr!(
+                        "已保存，下次点击时使用此设置",
+                        "Saved; used on your next capture"
+                    ),
+                    theme::CYAN,
+                ),
+                Err(error) => line(c, 314.0, error, theme::RED),
+            }
+        }
+    }
+
     pub(crate) fn draw_control_center_shortcut(&self, c: &Card, x: f32, y: f32) -> bool {
         let Some(button) = c.edge_control(x - 11.0, y - 10.0, 22.0, 20.0) else {
             return false;
@@ -101,6 +343,7 @@ impl App {
             View::Wifi => "Wi-Fi",
             View::Memory => crate::tr!("内存清理", "Memory cleanup"),
             View::SystemMemory => crate::tr!("系统级清理", "System trim"),
+            View::CaptureTools => crate::tr!("截图与录屏", "Capture tools"),
             View::Metrics => crate::tr!("性能曲线", "Performance charts"),
         };
         c.text(38.0, 25.0, title, 18.0, W::Bold, theme::WHITE, H::Left);
@@ -125,12 +368,30 @@ impl App {
                 View::Wifi => self.control_wifi(c, cmds),
                 View::Memory => self.control_memory(c, cmds),
                 View::SystemMemory => self.control_system_memory(c, cmds),
+                View::CaptureTools => self.control_capture_tools(c, cmds),
                 View::Metrics => self.control_metrics(c),
                 _ => {}
             }
             return;
         }
 
+        if button(
+            c,
+            315.0,
+            6.0,
+            61.0,
+            crate::tr!("工具设置", "Tools"),
+            "control-capture-settings",
+            true,
+        ) {
+            self.controls.show(View::CaptureTools);
+            self.controls.capture_drafts = [
+                self.settings.screenshot_tool.clone(),
+                self.settings.recording_tool.clone(),
+            ];
+            self.controls.capture_message = None;
+            return;
+        }
         c.text(
             43.0,
             57.0,
@@ -223,27 +484,31 @@ impl App {
             );
         }
 
-        for (x, kind, title, shortcut, id) in [
+        for (x, kind, title, id) in [
             (
                 43.0,
                 Kind::Screenshot,
                 crate::tr!("截图", "Screenshot"),
-                "Win + Shift + S",
                 "control-center-screenshot",
             ),
             (
                 214.0,
                 Kind::Recording,
                 crate::tr!("录屏", "Screen recording"),
-                "Win + Shift + R",
                 "control-center-recording",
             ),
         ] {
+            let tool = if kind == Kind::Screenshot {
+                &self.settings.screenshot_tool
+            } else {
+                &self.settings.recording_tool
+            };
+            let shortcut = tool.summary(kind);
             let response = c
                 .hit(x, 105.0, 162.0, 53.0, id)
                 .on_hover_text(crate::tr!(
-                    "打开 Windows 自带工具；录屏需 Windows 11 和新版截图工具",
-                    "Open the built-in Windows tool; recording needs Windows 11 and an updated Snipping Tool"
+                    "使用已保存的工具设置；右上角可选择系统工具、第三方程序或快捷键",
+                    "Use the saved tool; choose Windows, a program or a shortcut in Tools"
                 ))
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             let (hover, press) = c.hover_t(&response);
@@ -259,7 +524,7 @@ impl App {
             c.text(
                 x + 14.0,
                 146.0,
-                shortcut,
+                &c.fit(&shortcut, 10.5, W::Regular, 134.0),
                 10.5,
                 W::Regular,
                 theme::GRAY,
@@ -626,7 +891,7 @@ impl App {
                 if n.connected {
                     "● "
                 } else if !n.profile.is_empty() {
-                    "✓ "
+                    "• "
                 } else {
                     ""
                 },
