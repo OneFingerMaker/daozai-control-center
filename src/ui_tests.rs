@@ -2,6 +2,8 @@
 use crate::app::{App, Env, Options, PH, PW, WIN_H, WIN_W};
 #[path="control_center_ui_tests.rs"]
 mod control_center;
+#[path="workbench_ui_tests.rs"]
+mod workbench;
 #[path="messenger/ui_tests.rs"]
 mod enterprise_messenger;
 #[path="calendar/ui_compatibility_tests.rs"]
@@ -1455,6 +1457,7 @@ struct H {
     top_bar_notice:Option<Rect>,
     animating:bool,
     interactive_transition:bool,
+    repaint_after:std::time::Duration,
     shapes:Vec<egui::epaint::ClippedShape>,
     bt: Vec<crate::bt::Device>,
     receivers: Vec<crate::bt::Device>,
@@ -1485,7 +1488,7 @@ impl H {
         std::env::set_var("DAOZAI_DATA_DIR", &dir);
         let ctx = egui::Context::default();
         let app = App::new(&ctx, Options { fetch_lyrics: false, pet_idle: 1e9 });
-        Self { ctx, app, t: 0.0, cursor: None,cmds:vec![],region:Rect::NOTHING,hit:Rect::NOTHING,top_bar_notice:None,animating:false,interactive_transition:false,shapes:Vec::new(), bt:Vec::new(),receivers:Vec::new(),media:Default::default(),power:(None,false),network:None,volume:None,system_idle:None,screen_locked:false,fullscreen:false,browser_at_top:None,file_drop_zone:None,hovered_files:vec![],dropped_files:vec![] }
+        Self { ctx, app, t: 0.0, cursor: None,cmds:vec![],region:Rect::NOTHING,hit:Rect::NOTHING,top_bar_notice:None,animating:false,interactive_transition:false,repaint_after:std::time::Duration::MAX,shapes:Vec::new(), bt:Vec::new(),receivers:Vec::new(),media:Default::default(),power:(None,false),network:None,volume:None,system_idle:None,screen_locked:false,fullscreen:false,browser_at_top:None,file_drop_zone:None,hovered_files:vec![],dropped_files:vec![] }
     }
     fn frame(&mut self, events: Vec<egui::Event>) {
         self.t += 1.0 / 60.0;
@@ -1523,13 +1526,14 @@ impl H {
         let hit=&mut self.hit;
         let top_bar_notice=&mut self.top_bar_notice;
         let animating=&mut self.animating;
+        let repaint_after=&mut self.repaint_after;
         let interactive_transition=&mut self.interactive_transition;
         let app = &mut self.app;
         let file_drop_zone=&mut self.file_drop_zone;
         let output = self.ctx.run(raw, |ctx| {
             egui::CentralPanel::default().frame(egui::Frame::new()).show(ctx, |ui| {
                 let win = Rect::from_min_size(ui.max_rect().min,Vec2::new(WIN_W,WIN_H));
-                let frame=app.frame(ui, win, &env);*region=frame.region;*hit=frame.hit;*top_bar_notice=frame.top_bar_notice;*animating=frame.animating;*interactive_transition=frame.interactive_transition;*file_drop_zone=frame.file_drop_zone;cmds.extend(frame.cmds);
+                let frame=app.frame(ui, win, &env);*repaint_after=frame.repaint_after;*region=frame.region;*hit=frame.hit;*top_bar_notice=frame.top_bar_notice;*animating=frame.animating;*interactive_transition=frame.interactive_transition;*file_drop_zone=frame.file_drop_zone;cmds.extend(frame.cmds);
             });
         });
         self.shapes=output.shapes;
@@ -6641,7 +6645,7 @@ fn frame_control_draw(h:&mut H,cursor:Option<Pos2>,events:Vec<egui::Event>) {
     let size=if h.app.settings.dock.is_side(){Vec2::new(SIDE_W,SIDE_H)}else{Vec2::new(WIN_W,WIN_H)};
     let ppp=1.25*h.app.settings.island_scale();
     h.t+=1.0/120.0;
-    let env=Env{t:h.t,clock:"09:41:00".into(),today:"2026-10-28".into(),cursor,media:h.media.clone(),
+    let env=Env{t:h.t,clock:"09:41:00".into(),today:"2026-10-28".into(),cursor,media:h.media.clone(),volume:h.volume,
         opaque_surface:true,..Default::default()};
     let win=Rect::from_min_size(Pos2::ZERO,size);
     let raw=egui::RawInput{screen_rect:Some(win),time:Some(h.t),events,focused:true,
@@ -7782,8 +7786,8 @@ fn weather_resident_settings_preserve_old_orders_and_the_status_switch(){
     let path=crate::model::config_dir().join("settings.txt");std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path,"resident_order=7,6,2,0,9,1\nshow_weather=0\n").unwrap();
     h.app.settings=crate::model::Settings::load();
-    let migrated=[FOCUS,MUSIC,QUOTA,CLOCK,WEATHER,PET,BATTERY,crate::bar_layout::PERFORMANCE,crate::bar_layout::BLUETOOTH].map(crate::bar_layout::ResidentItem::Builtin);
-    assert_eq!(h.app.settings.resident_order,migrated,"旧排列应在时钟后插入天气，在末尾补上无线电量");
+    let migrated=[FOCUS,MUSIC,QUOTA,CLOCK,WEATHER,PET,BATTERY,crate::bar_layout::PERFORMANCE,crate::bar_layout::BLUETOOTH,crate::bar_layout::IMAGE_TASKS].map(crate::bar_layout::ResidentItem::Builtin);
+    assert_eq!(h.app.settings.resident_order,migrated,"旧排列应在时钟后插入天气，在末尾补上无线电量与图片任务");
     h.app.weather.snapshot=Some(crate::weather::Snapshot{temp:9.0,..Default::default()});
     assert!(h.app.weather_pill().is_none(),"状态开关关闭后天气不占常驻位置");
     assert!(h.app.module_on(8),"关闭常驻天气应保留天气页面");
@@ -12402,3 +12406,6 @@ fn resident_power_is_optional_sorted_and_persisted() {
     assert_eq!(loaded.performance_metrics, mask);
     assert_eq!(loaded.performance_metric_order, vec![Metric::GpuPower, Metric::CpuPower]);
 }
+
+#[path="image_task_ui_tests.rs"]
+mod image_task_ui_tests;

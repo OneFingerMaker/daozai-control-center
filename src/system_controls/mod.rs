@@ -5,6 +5,7 @@ use std::{
     sync::mpsc::{self, Receiver, SyncSender},
 };
 
+pub mod admin_memory;
 mod brightness;
 mod memory;
 mod memory_optimization;
@@ -21,10 +22,16 @@ mod win;
 pub enum View {
     #[default]
     Home,
+    Workbench,
+    AiAssistant,
     Displays,
     Wifi,
     Memory,
+    SystemMemory,
+    CaptureTools,
+    FrameRate,
     Metrics,
+    Images,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Display {
@@ -100,6 +107,7 @@ pub enum Action {
     WifiDisconnect(String),
     Memory,
     Trim(Vec<Target>),
+    SystemTrim(admin_memory::Selection),
     Optimize(OptimizeOptions),
 }
 // Wi-Fi 密码不会随命令调试输出或诊断日志泄露。
@@ -122,6 +130,7 @@ impl std::fmt::Debug for Action {
             Self::WifiScan(id) => f.debug_tuple("WifiScan").field(id).finish(),
             Self::WifiDisconnect(id) => f.debug_tuple("WifiDisconnect").field(id).finish(),
             Self::Trim(targets) => f.debug_tuple("Trim").field(targets).finish(),
+            Self::SystemTrim(selection) => f.debug_tuple("SystemTrim").field(selection).finish(),
             Self::Optimize(options) => f.debug_tuple("Optimize").field(options).finish(),
             other => f.write_str(match other {
                 Self::Displays => "Displays",
@@ -135,7 +144,7 @@ impl Action {
     pub fn lane(&self) -> usize {
         match self {
             Self::Displays | Self::Brightness { .. } => 0,
-            Self::Memory | Self::Trim(_) | Self::Optimize(_) => 2,
+            Self::Memory | Self::Trim(_) | Self::SystemTrim(_) | Self::Optimize(_) => 2,
             _ => 1,
         }
     }
@@ -145,6 +154,7 @@ pub enum Data {
     Wifi(Wifi),
     Memory(Memory),
     Trim(Option<Memory>, TrimResult),
+    SystemTrim(Option<Memory>, admin_memory::Report),
     Optimize(Option<Memory>, OptimizeResult),
 }
 pub struct Event {
@@ -165,6 +175,7 @@ pub struct State {
     pub memory: Memory,
     pub selected: BTreeSet<Target>,
     pub trim: Option<TrimResult>,
+    pub system_trim: Option<admin_memory::Report>,
     pub memory_processes: bool,
     pub optimize_options: OptimizeOptions,
     pub optimization: Option<OptimizeResult>,
@@ -173,6 +184,9 @@ pub struct State {
     pub read: [bool; 3],
     pub first: usize,
     pub editing: bool,
+    pub capture_kind: crate::system_capture::Kind,
+    pub capture_drafts: [crate::system_capture::Tool; 2],
+    pub capture_message: Option<Result<(), String>>,
 }
 impl State {
     pub fn clear_input(&mut self) {
@@ -235,6 +249,12 @@ impl State {
                         self.selected.clear();
                         self.trim = Some(result);
                     }
+                    Data::SystemTrim(memory, report) => {
+                        if let Some(memory) = memory {
+                            self.set_memory(memory);
+                        }
+                        self.system_trim = Some(report);
+                    }
                     Data::Optimize(memory, result) => {
                         if let Some(memory) = memory {
                             self.set_memory(memory);
@@ -258,8 +278,8 @@ impl State {
             View::Home => vec![0, 2],
             View::Displays => vec![0],
             View::Wifi => vec![1],
-            View::Memory => vec![2],
-            View::Metrics => vec![],
+            View::Memory | View::SystemMemory => vec![2],
+            View::Metrics | View::CaptureTools | View::FrameRate | View::Images | View::Workbench | View::AiAssistant => vec![],
         };
         lanes
             .into_iter()
@@ -365,6 +385,11 @@ fn execute(action: Action) -> Result<Data, String> {
             };
             Ok(Data::Trim(memory, result))
         }
+        Action::SystemTrim(selection) => {
+            let report = admin_memory::run(selection)?;
+            // Preserve the authoritative per-operation result even when process refresh fails.
+            Ok(Data::SystemTrim(memory::read().ok(), report))
+        }
         Action::Optimize(options) => {
             let mut result = memory_optimization::optimize(options)?;
             let memory = match memory::read() {
@@ -389,6 +414,47 @@ fn execute(action: Action) -> Result<Data, String> {
             "This feature requires Windows"
         )
         .into())
+    }
+}
+
+/// Synchronous narrow backend for the assistant's own correlated worker.
+/// It never observes or consumes a control-center lane's completion events.
+pub(crate) fn read_displays_checked() -> Result<Vec<Display>, String> {
+    #[cfg(windows)]
+    return brightness::read();
+    #[cfg(not(windows))]
+    Err("显示器状态读取仅支持 Windows".into())
+}
+
+pub(crate) fn set_brightness_checked(id: &str, percent: u32) -> Result<Display, String> {
+    if percent > 100 {
+        return Err("亮度必须在 0–100 之间".into());
+    }
+    #[cfg(windows)]
+    {
+        let current = brightness::read()?
+            .into_iter()
+            .find(|display| display.id == id)
+            .ok_or("显示器已断开，请重新读取状态并生成计划")?;
+        if current.level.is_none() {
+            return Err("此显示器无法读取或设置亮度".into());
+        }
+        brightness::set(id, percent)
+            .map_err(|error| format!("亮度设置请求失败，请核对显示器状态：{error}"))?;
+        let observed = brightness::read()
+            .map_err(|error| format!("亮度设置请求已发送，但读回失败：{error}"))?
+            .into_iter()
+            .find(|display| display.id == id)
+            .ok_or("亮度设置请求已发送，但显示器已断开，无法读回")?;
+        if observed.level.is_none() {
+            return Err("亮度设置请求已发送，但无法读回当前亮度".into());
+        }
+        Ok(observed)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = id;
+        Err("亮度设置仅支持 Windows".into())
     }
 }
 pub fn mib(bytes: u64) -> String {
@@ -474,6 +540,53 @@ mod tests {
         assert!(s.requests().is_empty(), "错误后不自动重复请求权限");
         assert!(s.begin(&Action::WifiRead));
         assert!(s.errors[1].is_none());
+    }
+    #[test]
+    fn system_cleanup_serializes_with_process_trim_and_preserves_partial_results() {
+        use admin_memory::{Outcome, Report, Selection};
+        let mut s = State::default();
+        s.show(View::SystemMemory);
+        assert_eq!(
+            s.requests(),
+            vec![Action::Memory],
+            "opening the view never requests elevation"
+        );
+        assert!(s.begin(&Action::SystemTrim(Selection::Both)));
+        assert!(!s.begin(&Action::Trim(vec![])));
+        assert!(!s.begin(&Action::SystemTrim(Selection::Cache)));
+        assert!(!s.begin(&Action::Optimize(OptimizeOptions::default())));
+        assert!(
+            s.begin(&Action::WifiRead),
+            "other device lanes remain available"
+        );
+        s.trim = Some(TrimResult {
+            succeeded: 3,
+            ..Default::default()
+        });
+        let report = Report {
+            cache: Outcome::Success,
+            standby: Outcome::Privilege,
+            available_before: Some(100),
+            available_after: Some(90),
+        };
+        s.apply(Event {
+            lane: 2,
+            result: Ok(Data::SystemTrim(None, report.clone())),
+        });
+        assert_eq!(s.system_trim, Some(report));
+        assert_eq!(s.trim.as_ref().unwrap().succeeded, 3);
+        assert!(!s.busy[2]);
+        assert!(s.requests().is_empty());
+        assert!(s.begin(&Action::SystemTrim(Selection::Standby)));
+        s.apply(Event {
+            lane: 2,
+            result: Err("cancelled".into()),
+        });
+        assert!(s.errors[2].is_some());
+        assert!(
+            s.requests().is_empty(),
+            "UAC cancellation never retries automatically"
+        );
     }
     #[test]
     fn system_optimization_and_process_trimming_share_one_busy_lane() {

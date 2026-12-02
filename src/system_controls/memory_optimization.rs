@@ -218,7 +218,7 @@ pub fn optimize(options: OptimizeOptions) -> Result<OptimizeResult, String> {
 #[cfg(windows)]
 mod win {
     use super::*;
-    use crate::system_controls::win::Handle;
+    use crate::system_controls::win::{apply_memory_list_command, Handle};
     use std::os::windows::ffi::OsStrExt;
     use windows::{
         core::{w, PCWSTR},
@@ -253,11 +253,8 @@ mod win {
         },
     };
 
-    // SystemMemoryListInformation / SYSTEM_MEMORY_LIST_COMMAND: phnt/ntexapi.h.
-    // https://github.com/winsiderss/phnt/blob/master/ntexapi.h
     #[link(name = "ntdll")]
     extern "system" {
-        fn NtSetSystemInformation(class: i32, info: *const std::ffi::c_void, length: u32) -> i32;
         fn RtlNtStatusToDosError(status: i32) -> u32;
     }
 
@@ -329,7 +326,7 @@ mod win {
                 MemoryRegion::LowPriorityStandby => 5, // MemoryPurgeLowPriorityStandbyList
                 MemoryRegion::FileCache => unreachable!(),
             };
-            let status = NtSetSystemInformation(80, (&command as *const u32).cast(), 4);
+            let status = apply_memory_list_command(command);
             if status >= 0 {
                 0
             } else {

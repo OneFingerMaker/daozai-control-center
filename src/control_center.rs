@@ -17,7 +17,7 @@ pub(crate) fn owns_scroll(view: View, p: egui::Pos2) -> bool {
         || egui::Rect::from_min_max(egui::pos2(87.0, 65.0), egui::pos2(326.0, 93.0)).contains(p)
         || egui::Rect::from_min_max(egui::pos2(43.0, 170.0), egui::pos2(376.0, 231.0)).contains(p)
 }
-fn button(
+pub(crate) fn button(
     c: &Card,
     x: f32,
     y: f32,
@@ -63,14 +63,328 @@ fn status(c: &Card, state: &sys::State, lane: usize) {
     }
 }
 
+fn capture_input(
+    c: &Card,
+    value: &mut String,
+    y: f32,
+    width: f32,
+    id: &str,
+    hint: &str,
+) -> egui::Response {
+    let rect = c.rect(43.0, y, width, 27.0);
+    let mut ui = egui::Ui::new(
+        c.ui.ctx().clone(),
+        egui::Id::new((id, c.live)),
+        egui::UiBuilder::new()
+            .layer_id(c.painter.layer_id())
+            .max_rect(rect)
+            .style(c.ui.style().clone()),
+    );
+    ui.set_clip_rect(c.painter.clip_rect());
+    ui.set_opacity(c.painter.opacity());
+    if !c.live {
+        ui.disable();
+    }
+    ui.put(
+        rect,
+        egui::TextEdit::singleline(value)
+            .id(egui::Id::new(id))
+            .font(c.font(11.0, W::Regular))
+            .hint_text(hint),
+    )
+}
+
 impl App {
+    fn control_frame_rate(&mut self, c: &Card) {
+        line(
+            c,
+            57.0,
+            crate::tr!(
+                "动画与实时数据的目标帧率",
+                "Target frame rate for animations and live data"
+            ),
+            theme::GRAY,
+        );
+        for (i, rate) in crate::model::FrameRate::ALL.into_iter().enumerate() {
+            if button(
+                c,
+                43.0 + i as f32 * 113.0,
+                80.0,
+                107.0,
+                &format!(
+                    "{}{} {}",
+                    if self.settings.frame_rate == rate {
+                        "• "
+                    } else {
+                        ""
+                    },
+                    rate.fps(),
+                    crate::tr!("帧", "FPS")
+                ),
+                ("control-frame-rate", rate.fps()),
+                true,
+            ) {
+                self.settings.frame_rate = rate;
+                self.settings.save();
+                self.say(format!("{} {} {}", crate::tr!("已保存", "Saved"), rate.fps(), crate::tr!("帧", "FPS")));
+            }
+        }
+        line(
+            c,
+            145.0,
+            crate::tr!(
+                "选择后立即生效并自动保存",
+                "Applied immediately and saved automatically"
+            ),
+            theme::CYAN,
+        );
+        line(
+            c,
+            177.0,
+            crate::tr!(
+                "兼容渲染最高尝试 60 帧；120 帧按 60 帧运行",
+                "Compatibility rendering targets up to 60 FPS; 120 uses 60"
+            ),
+            theme::GRAY,
+        );
+        line(
+            c,
+            207.0,
+            crate::tr!(
+                "空闲、隐藏和数据过期时自动降低刷新",
+                "Idle, hidden and stale views reduce their refresh rate"
+            ),
+            theme::GRAY,
+        );
+        line(
+            c,
+            237.0,
+            crate::tr!(
+                "采样仍为每秒一次，实际帧率取决于硬件",
+                "Sampling stays once a second; actual FPS depends on hardware"
+            ),
+            theme::GRAY,
+        );
+    }
+
+    fn control_capture_tools(&mut self, c: &Card, cmds: &mut Vec<Cmd>) {
+        use crate::system_capture::Mode;
+        self.controls.editing = false;
+        for (i, kind) in [Kind::Screenshot, Kind::Recording].into_iter().enumerate() {
+            if button(
+                c,
+                43.0 + i as f32 * 171.0,
+                40.0,
+                162.0,
+                &format!(
+                    "{}{}",
+                    if self.controls.capture_kind == kind {
+                        "• "
+                    } else {
+                        ""
+                    },
+                    kind.label()
+                ),
+                ("capture-kind", i),
+                true,
+            ) {
+                self.controls.capture_kind = kind;
+                self.controls.capture_message = None;
+            }
+        }
+        let kind = self.controls.capture_kind;
+        for (i, mode, label) in [
+            (0, Mode::System, crate::tr!("系统自带", "Windows")),
+            (1, Mode::Program, crate::tr!("第三方程序", "Program")),
+            (2, Mode::Shortcut, crate::tr!("自定义快捷键", "Shortcut")),
+        ] {
+            if button(
+                c,
+                43.0 + i as f32 * 113.0,
+                76.0,
+                107.0,
+                &format!(
+                    "{}{}",
+                    if self.controls.capture_drafts[kind.index()].mode == mode {
+                        "• "
+                    } else {
+                        ""
+                    },
+                    label
+                ),
+                ("capture-mode", i),
+                true,
+            ) {
+                self.controls.capture_drafts[kind.index()].mode = mode;
+                self.controls.capture_message = None;
+            }
+        }
+        let tool = &mut self.controls.capture_drafts[kind.index()];
+        let mut inputs = vec![];
+        match tool.mode {
+            Mode::System => {
+                line(
+                    c,
+                    140.0,
+                    &format!("Windows · {}", kind.shortcut()),
+                    theme::CYAN,
+                );
+                line(
+                    c,
+                    167.0,
+                    crate::tr!(
+                        "使用 Windows 自带截图工具",
+                        "Use the built-in Windows Snipping Tool"
+                    ),
+                    theme::GRAY,
+                );
+                if kind == Kind::Recording {
+                    line(
+                        c,
+                        189.0,
+                        crate::tr!(
+                            "区域录屏需要 Windows 11 和新版截图工具",
+                            "Recording needs Windows 11 and updated Snipping Tool"
+                        ),
+                        theme::GRAY,
+                    );
+                }
+            }
+            Mode::Program => {
+                line(
+                    c,
+                    125.0,
+                    crate::tr!("程序完整路径", "Program path"),
+                    theme::GRAY,
+                );
+                inputs.push(capture_input(
+                    c,
+                    &mut tool.program,
+                    134.0,
+                    245.0,
+                    "capture-program",
+                    "C:\\…\\Tool.exe",
+                ));
+                if button(
+                    c,
+                    296.0,
+                    134.0,
+                    80.0,
+                    crate::tr!("选择…", "Browse…"),
+                    "capture-browse",
+                    true,
+                ) {
+                    cmds.push(Cmd::ChooseCaptureTool(kind));
+                }
+                line(
+                    c,
+                    184.0,
+                    crate::tr!("启动参数（可留空）", "Arguments (optional)"),
+                    theme::GRAY,
+                );
+                inputs.push(capture_input(
+                    c,
+                    &mut tool.arguments,
+                    193.0,
+                    333.0,
+                    "capture-arguments",
+                    crate::tr!("按工具说明填写参数", "Use arguments documented by the tool"),
+                ));
+                line(
+                    c,
+                    246.0,
+                    crate::tr!(
+                        "留空仅启动程序；自动截图/录屏由工具决定",
+                        "Empty arguments just open the app; capture depends on the tool"
+                    ),
+                    theme::GRAY,
+                );
+            }
+            Mode::Shortcut => {
+                line(
+                    c,
+                    125.0,
+                    crate::tr!("第三方工具的全局快捷键", "The tool's global shortcut"),
+                    theme::GRAY,
+                );
+                inputs.push(capture_input(
+                    c,
+                    &mut tool.shortcut,
+                    134.0,
+                    333.0,
+                    "capture-shortcut",
+                    "F1 / Ctrl+Alt+A / PrintScreen",
+                ));
+                line(
+                    c,
+                    189.0,
+                    crate::tr!(
+                        "工具需先运行，并设置为相同的快捷键",
+                        "Start the tool first and configure the same global shortcut"
+                    ),
+                    theme::GRAY,
+                );
+                line(
+                    c,
+                    213.0,
+                    crate::tr!(
+                        "发送快捷键不代表已经开始录制",
+                        "Sending a shortcut does not confirm recording started"
+                    ),
+                    theme::GRAY,
+                );
+            }
+        }
+        self.controls.editing = inputs.iter().any(|r| r.has_focus());
+        if inputs.iter().any(|r| r.gained_focus()) {
+            cmds.push(Cmd::Focus);
+        }
+        if inputs.iter().any(|r| r.changed()) {
+            self.controls.capture_message = None;
+        }
+        if button(
+            c,
+            43.0,
+            265.0,
+            333.0,
+            &format!("{}{}", crate::tr!("保存", "Save "), kind.label()),
+            "capture-save",
+            true,
+        ) {
+            let result = tool.validate();
+            if result.is_ok() {
+                if kind == Kind::Screenshot {
+                    self.settings.screenshot_tool = tool.clone();
+                } else {
+                    self.settings.recording_tool = tool.clone();
+                }
+                self.settings.save();
+            }
+            self.controls.capture_message = Some(result);
+        }
+        if let Some(result) = &self.controls.capture_message {
+            match result {
+                Ok(()) => line(
+                    c,
+                    314.0,
+                    crate::tr!(
+                        "已保存，下次点击时使用此设置",
+                        "Saved; used on your next capture"
+                    ),
+                    theme::CYAN,
+                ),
+                Err(error) => line(c, 314.0, error, theme::RED),
+            }
+        }
+    }
+
     pub(crate) fn draw_control_center_shortcut(&self, c: &Card, x: f32, y: f32) -> bool {
         let Some(button) = c.edge_control(x - 11.0, y - 10.0, 22.0, 20.0) else {
             return false;
         };
         let response = button
             .hit(x - 11.0, y - 10.0, 22.0, 20.0, "control-center-shortcut")
-            .on_hover_text(crate::tr!("控制中心", "Control Center"))
+            .on_hover_text(crate::tr!("工作台", "Workbench"))
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         let (hover, _) = button.hover_t(&response);
         let ink = if self.control_center_open {
@@ -93,41 +407,16 @@ impl App {
         response.clicked()
     }
 
-    pub(crate) fn draw_control_center(&mut self, c: &Card, env: &Env, cmds: &mut Vec<Cmd>) {
-        let view = self.controls.view;
-        let title = match view {
-            View::Home => crate::tr!("控制中心", "Control Center"),
-            View::Displays => crate::tr!("屏幕亮度", "Display brightness"),
-            View::Wifi => "Wi-Fi",
-            View::Memory => crate::tr!("内存优化", "Memory"),
-            View::Metrics => crate::tr!("性能曲线", "Performance charts"),
-        };
-        c.text(38.0, 25.0, title, 18.0, W::Bold, theme::WHITE, H::Left);
-        let back = c
-            .hit(9.0, 6.0, 26.0, 25.0, "control-center-back")
-            .on_hover_text(crate::tr!("返回原页面", "Back to previous page"));
-        paint::chevron(c, 21.0, 18.0, -1.0, 0.0, 0.0);
-        if back.clicked() {
-            self.controls.show(View::Home);
-            if view == View::Home {
-                self.control_center_open = false;
-            }
-            return;
-        }
-        if view != View::Home {
-            match view {
-                View::Displays => self.control_displays(c, cmds),
-                View::Wifi => self.control_wifi(c, cmds),
-                View::Memory => self.control_memory(c, cmds),
-                View::Metrics => self.control_metrics(c),
-                _ => {}
-            }
-            return;
-        }
-
+    pub(crate) fn draw_control_volume(
+        &mut self,
+        c: &Card,
+        env: &Env,
+        cmds: &mut Vec<Cmd>,
+        offset_y: f32,
+    ) {
         c.text(
             43.0,
-            57.0,
+            57.0 + offset_y,
             crate::tr!("系统音量", "System volume"),
             12.0,
             W::Regular,
@@ -137,7 +426,7 @@ impl App {
         if let Some((volume, muted)) = self.volume_ui.filter(|_| env.volume.is_some()) {
             let volume = volume.min(100);
             let mute = c
-                .hit(42.0, 64.0, 33.0, 30.0, "control-center-mute")
+                .hit(42.0, 64.0 + offset_y, 33.0, 30.0, "control-center-mute")
                 .on_hover_text(if muted {
                     crate::tr!("取消静音", "Unmute")
                 } else {
@@ -146,17 +435,19 @@ impl App {
             paint::speaker(
                 c,
                 58.0,
-                79.0,
+                79.0 + offset_y,
                 muted,
                 if muted { theme::GRAY } else { theme::CYAN },
             );
-            if mute.clicked() {
+            if c.live && mute.clicked() {
                 self.volume_ui = Some((volume, !muted));
                 self.volume_quiet_until = self.t + 0.9;
                 cmds.push(Cmd::ToggleMute);
             }
-            let track = c.hit_drag(TRACK_X, 65.0, TRACK_W, 28.0, "control-center-volume");
-            let requested = if track.clicked() || track.dragged() {
+            let track = c.hit_drag(
+                TRACK_X, 65.0 + offset_y, TRACK_W, 28.0, "control-center-volume",
+            );
+            let requested = if c.live && (track.clicked() || track.dragged()) {
                 track.interact_pointer_pos().map(|p| {
                     (((c.to_local(p).x - TRACK_X) / TRACK_W) * 100.0)
                         .clamp(0.0, 100.0)
@@ -180,7 +471,7 @@ impl App {
             let (volume, muted) = self.volume_ui.unwrap();
             c.fill(
                 TRACK_X,
-                76.0,
+                76.0 + offset_y,
                 TRACK_W,
                 6.0,
                 3.0,
@@ -189,7 +480,7 @@ impl App {
             if !muted && volume > 0 {
                 c.fill(
                     TRACK_X,
-                    76.0,
+                    76.0 + offset_y,
                     TRACK_W * volume as f32 / 100.0,
                     6.0,
                     3.0,
@@ -198,7 +489,7 @@ impl App {
             }
             c.text(
                 376.0,
-                84.0,
+                84.0 + offset_y,
                 &format!("{volume}%"),
                 13.0,
                 W::Bold,
@@ -208,7 +499,7 @@ impl App {
         } else {
             c.text(
                 43.0,
-                83.0,
+                83.0 + offset_y,
                 crate::tr!("未检测到可用音频设备", "No audio output device detected"),
                 12.0,
                 W::Regular,
@@ -216,28 +507,115 @@ impl App {
                 H::Left,
             );
         }
+    }
 
-        for (x, kind, title, shortcut, id) in [
+    pub(crate) fn draw_control_center(&mut self, c: &Card, env: &Env, cmds: &mut Vec<Cmd>) {
+        let view = self.controls.view;
+        let title = match view {
+            View::Workbench => crate::tr!("工作台", "Workbench"),
+            View::AiAssistant => crate::tr!("AI 操作助手", "AI Assistant"),
+            View::Home => crate::tr!("控制中心", "Control Center"),
+            View::Displays => crate::tr!("屏幕亮度", "Display brightness"),
+            View::Wifi => "Wi-Fi",
+            View::Memory => crate::tr!("内存优化", "Memory"),
+            View::SystemMemory => crate::tr!("系统级清理", "System trim"),
+            View::CaptureTools => crate::tr!("截图与录屏", "Capture tools"),
+            View::FrameRate => crate::tr!("帧率设置", "Frame rate"),
+            View::Metrics => crate::tr!("性能曲线", "Performance charts"),
+            View::Images => crate::tr!("图片与任务", "Images & tasks"),
+        };
+        c.text(38.0, 25.0, title, 18.0, W::Bold, theme::WHITE, H::Left);
+        let back = c
+            .hit(9.0, 6.0, 26.0, 25.0, "control-center-back")
+            .on_hover_text(if view == View::Images && self.image_tools.return_view == View::AiAssistant {
+                crate::tr!("返回 AI 助手", "Back to AI Assistant")
+            } else if view == View::Images && self.image_tools.return_view == View::Home {
+                crate::tr!("返回控制中心", "Back to Control Center")
+            } else if matches!(view, View::Images | View::AiAssistant) || view == View::Home && self.workbench_return {
+                crate::tr!("返回工作台", "Back to Workbench")
+            } else if view == View::Home || view == View::Workbench {
+                crate::tr!("返回原页面", "Back to previous page")
+            } else if view == View::SystemMemory {
+                crate::tr!("返回内存优化", "Back to memory optimization")
+            } else { crate::tr!("返回控制中心", "Back to Control Center") });
+        paint::chevron(c, 21.0, 18.0, -1.0, 0.0, 0.0);
+        if c.live && back.clicked() {
+            self.controls.show(if view == View::Images {
+                self.image_tools.return_view
+            } else if self.workbench_return && matches!(view, View::Home | View::AiAssistant) {
+                View::Workbench
+            } else if view == View::SystemMemory {
+                View::Memory
+            } else {
+                View::Home
+            });
+            if view == View::Workbench || (view == View::Home && !self.workbench_return) {
+                self.control_center_open = false;
+                self.workbench_return = false;
+            }
+            return;
+        }
+        if view != View::Home {
+            match view {
+                View::Workbench => self.draw_workbench(c, env, cmds),
+                View::AiAssistant => self.draw_ai_assistant(c, cmds),
+                View::Displays => self.control_displays(c, cmds),
+                View::Wifi => self.control_wifi(c, cmds),
+                View::Memory => self.control_memory(c, cmds),
+                View::SystemMemory => self.control_system_memory(c, cmds),
+                View::CaptureTools => self.control_capture_tools(c, cmds),
+                View::FrameRate => self.control_frame_rate(c),
+                View::Metrics => self.control_metrics(c),
+                View::Images => self.draw_image_tools(c, cmds),
+                _ => {}
+            }
+            return;
+        }
+
+        if button(
+            c,
+            315.0,
+            6.0,
+            61.0,
+            crate::tr!("工具设置", "Tools"),
+            "control-capture-settings",
+            true,
+        ) {
+            self.controls.show(View::CaptureTools);
+            self.controls.capture_drafts = [
+                self.settings.screenshot_tool.clone(),
+                self.settings.recording_tool.clone(),
+            ];
+            self.controls.capture_message = None;
+            return;
+        }
+        self.draw_control_volume(c, env, cmds, 0.0);
+
+        for (x, kind, title, id) in [
             (
                 43.0,
                 Kind::Screenshot,
                 crate::tr!("截图", "Screenshot"),
-                "Win + Shift + S",
                 "control-center-screenshot",
             ),
             (
                 214.0,
                 Kind::Recording,
                 crate::tr!("录屏", "Screen recording"),
-                "Win + Shift + R",
                 "control-center-recording",
             ),
         ] {
+            let tool = if kind == Kind::Screenshot {
+                &self.settings.screenshot_tool
+            } else {
+                &self.settings.recording_tool
+            };
+            let shortcut = tool.summary(kind);
             let response = c
                 .hit(x, 105.0, 162.0, 53.0, id)
                 .on_hover_text(crate::tr!(
-                    "打开 Windows 自带工具；录屏需 Windows 11 和新版截图工具",
-                    "Open the built-in Windows tool; recording needs Windows 11 and an updated Snipping Tool"
+                    "使用已保存的工具设置；右上角可选择系统工具、第三方程序或快捷键",
+                    "Use the saved tool; choose Windows, a program or a shortcut in Tools"
                 ))
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             let (hover, press) = c.hover_t(&response);
@@ -253,7 +631,7 @@ impl App {
             c.text(
                 x + 14.0,
                 146.0,
-                shortcut,
+                &c.fit(&shortcut, 10.5, W::Regular, 134.0),
                 10.5,
                 W::Regular,
                 theme::GRAY,
@@ -267,12 +645,15 @@ impl App {
             c,
             43.0,
             169.0,
-            333.0,
+            233.0,
             crate::tr!("屏幕亮度 · 选择显示器", "Brightness · choose a display"),
             "control-center-displays",
             true,
         ) {
             self.controls.show(View::Displays);
+        }
+        if button(c, 284.0, 169.0, 92.0, crate::tr!("图片任务", "Images"), "control-image-tools", true) {
+            self.show_image_tools();
         }
         self.control_brightness(c, 197.0, cmds);
         for (x, view, title, id) in [
@@ -292,7 +673,7 @@ impl App {
             c,
             43.0,
             270.0,
-            333.0,
+            245.0,
             crate::tr!(
                 "性能曲线 · 自选显示",
                 "Performance charts · choose what to show"
@@ -301,6 +682,21 @@ impl App {
             true,
         ) {
             self.controls.show(View::Metrics);
+        }
+        if button(
+            c,
+            296.0,
+            270.0,
+            80.0,
+            &format!(
+                "{} {}",
+                crate::tr!("帧率", "FPS"),
+                self.settings.frame_rate.fps()
+            ),
+            "control-center-frame-rate",
+            true,
+        ) {
+            self.controls.show(View::FrameRate);
         }
         #[cfg(all(windows, feature = "sdk-material"))]
         let forced = self.material_capture_forced;
@@ -620,7 +1016,7 @@ impl App {
                 if n.connected {
                     "● "
                 } else if !n.profile.is_empty() {
-                    "✓ "
+                    "• "
                 } else {
                     ""
                 },
@@ -826,32 +1222,46 @@ impl App {
             ),
             theme::GRAY,
         );
-        for (x, processes, label, id) in [
+        for (x, width, processes, label, id) in [
             (
                 43.0,
+                80.0,
                 false,
                 crate::tr!("系统优化", "System"),
-                "control-memory-system",
+                "control-memory-system-tab",
             ),
             (
-                161.0,
+                130.0,
+                82.0,
                 true,
                 crate::tr!("进程整理", "Processes"),
                 "control-memory-processes",
             ),
         ] {
-            if button(c, x, 65.0, 110.0, label, id, true) {
+            if button(c, x, 65.0, width, label, id, true) {
                 self.controls.memory_processes = processes;
             }
             if self.controls.memory_processes == processes {
-                c.fill(x + 15.0, 88.0, 80.0, 2.0, 1.0, theme::CYAN);
+                c.fill(x + 10.0, 88.0, width - 20.0, 2.0, 1.0, theme::CYAN);
             }
         }
         if button(
             c,
-            288.0,
+            219.0,
             65.0,
-            88.0,
+            87.0,
+            crate::tr!("高级清理", "Advanced"),
+            "control-memory-system",
+            !self.controls.busy[2],
+        ) {
+            self.controls.show(View::SystemMemory);
+            return;
+        }
+        if button(
+            c,
+            313.0,
+            65.0,
+            63.0,
             crate::tr!("刷新", "Refresh"),
             "control-memory-refresh",
             !self.controls.busy[2],
@@ -1131,6 +1541,130 @@ impl App {
         }
         if self.controls.busy[2] || self.controls.errors[2].is_some() {
             status(c, &self.controls, 2);
+        }
+    }
+
+    fn control_system_memory(&mut self, c: &Card, cmds: &mut Vec<Cmd>) {
+        use sys::admin_memory::{Outcome, Selection};
+        let s = &self.controls;
+        line(
+            c,
+            57.0,
+            &format!(
+                "{} {} / {}",
+                crate::tr!("系统可用", "Available"),
+                sys::mib(s.memory.available),
+                sys::mib(s.memory.total)
+            ),
+            theme::GRAY,
+        );
+        for (y, selection, label, id) in [
+            (
+                70.0,
+                Selection::Cache,
+                crate::tr!("清理系统文件缓存", "Trim system file cache"),
+                "control-system-cache",
+            ),
+            (
+                105.0,
+                Selection::Standby,
+                crate::tr!("清理待机内存", "Purge standby memory"),
+                "control-system-standby",
+            ),
+            (
+                140.0,
+                Selection::Both,
+                crate::tr!("清理以上两项", "Clean both"),
+                "control-system-both",
+            ),
+        ] {
+            if button(c, 43.0, y, 333.0, label, id, !s.busy[2]) {
+                cmds.push(Cmd::Control(Action::SystemTrim(selection)));
+            }
+        }
+        line(
+            c,
+            188.0,
+            crate::tr!(
+                "点击后请求管理员授权，仅执行本次清理",
+                "Click to approve a one-time administrator operation"
+            ),
+            theme::GRAY,
+        );
+        line(
+            c,
+            205.0,
+            crate::tr!(
+                "缓存会重新建立，随后打开应用可能稍慢",
+                "Caches rebuild; the next app access may be slower"
+            ),
+            theme::GRAY,
+        );
+        line(
+            c,
+            222.0,
+            crate::tr!(
+                "待机内存已计入可用内存，清理后未必增加",
+                "Standby is already available; the value may not rise"
+            ),
+            theme::GRAY,
+        );
+        if let Some(report) = s
+            .system_trim
+            .as_ref()
+            .filter(|_| !s.busy[2] && s.errors[2].is_none())
+        {
+            for (y, label, outcome) in [
+                (251.0, crate::tr!("系统缓存", "File cache"), report.cache),
+                (269.0, crate::tr!("待机内存", "Standby"), report.standby),
+            ] {
+                line(
+                    c,
+                    y,
+                    &format!("{label}：{}", outcome.label()),
+                    if outcome == Outcome::Success {
+                        theme::CYAN
+                    } else {
+                        theme::GRAY
+                    },
+                );
+            }
+            let amount = |value: Option<u64>| value.map(sys::mib).unwrap_or_else(|| "—".into());
+            line(
+                c,
+                290.0,
+                &format!(
+                    "{} {} → {}",
+                    crate::tr!("请求前 / 完成后可用", "Available before request / after"),
+                    amount(report.available_before),
+                    amount(report.available_after)
+                ),
+                theme::GRAY,
+            );
+        }
+        if button(
+            c,
+            43.0,
+            300.0,
+            130.0,
+            crate::tr!("刷新内存", "Refresh memory"),
+            "control-system-refresh",
+            !s.busy[2],
+        ) {
+            cmds.push(Cmd::Control(Action::Memory));
+        }
+        if s.busy[2] {
+            line(
+                c,
+                248.0,
+                crate::tr!(
+                    "等待管理员确认或正在清理…",
+                    "Waiting for approval or cleaning…"
+                ),
+                theme::CYAN,
+            );
+        } else if let Some(error) = &s.errors[2] {
+            line(c, 251.0, error, theme::RED);
         }
     }
 }

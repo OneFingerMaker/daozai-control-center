@@ -17,7 +17,7 @@ struct Shell {
     t0: Instant,
     #[cfg(windows)]
     frame_at: Instant,
-    /// 兼容渲染上一次请求读回画面的时刻（无输入的持续动画按约 30 帧/秒读回）。
+    /// 兼容渲染上一次请求读回画面的时刻；按所选帧率调度，最高 60 帧。
     #[cfg(windows)]
     readback_at: Option<Instant>,
     #[cfg(windows)]
@@ -77,6 +77,8 @@ struct Shell {
     hidden: bool,
     #[cfg(windows)]
     capture: Option<daozai::system_capture::Pending>,
+    #[cfg(windows)]
+    capture_rx: Option<daozai::system_capture::Launch>,
     #[cfg(windows)]
     capture_hidden_until: Option<Instant>,
     /// 毛玻璃皮肤的背景亮度采样（仅毛玻璃皮肤运行）。
@@ -282,7 +284,7 @@ impl Shell {
         daozai::renderer::set_compat_dx12(cc.wgpu_render_state.as_ref().is_some_and(|state|state.adapter.get_info().backend==eframe::wgpu::Backend::Dx12));
         diagnostics::startup("加载本地配置");
         let mut app = App::new(&cc.egui_ctx, Options::default());
-        app.show_control_center();
+        app.show_workbench();
         #[cfg(all(windows, feature = "sdk-material"))]
         let material_debug = daozai::material::debug_requested();
         app.render_compat_running=running_compat;
@@ -419,6 +421,7 @@ impl Shell {
             #[cfg(windows)] tray_opening:None,
             #[cfg(windows)] hidden:false,
             #[cfg(windows)] capture:None,
+            #[cfg(windows)] capture_rx:None,
             #[cfg(windows)] capture_hidden_until:None,
             #[cfg(windows)] backdrop:None,
             #[cfg(windows)]
@@ -684,6 +687,8 @@ impl eframe::App for Shell {
         self.media_enabled.set_interval(if self.media_fast_until.is_some(){smtc::POLL_FAST}else{self.app.media_poll_interval()});
         // 设置里改了岛体大小：下一帧起主窗口按新倍率栅格化，定位逻辑随像素比变化同步调整画布。
         #[cfg(windows)] eframe::set_root_viewport_scale(self.app.settings.island_scale());
+        #[cfg(windows)] let frame_interval=self.app.settings.frame_rate.interval(
+            self.app.render_compat_running || self.native.as_ref().is_some_and(|window|window.wants_frames()));
         #[cfg(windows)]
         thread_local!{static AFTER_INTERACTIVE_CAPTURE:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};}
         #[cfg(windows)]
@@ -691,12 +696,12 @@ impl eframe::App for Shell {
             self.frame_at=start;
             AFTER_INTERACTIVE_CAPTURE.set(true);
         } else if AFTER_INTERACTIVE_CAPTURE.replace(false) {
-            // 交互截图帧之后紧跟的这一帧负责把读回画面交给分层窗口，只隔几毫秒就会到来。
-            // 再按帧间隔睡一次会错过下一次屏幕刷新，切页等动画掉到 30 帧；节奏已由交互截图的截止时间控制。
+            // 同步截图后的这一帧负责把读回画面交给分层窗口，只隔几毫秒就会到来。
+            // 再睡一次会错过下一次屏幕刷新；切页、实时数据等节奏已由同步读回截止时间控制。
             self.frame_at=Instant::now();
         } else {
             // 用帧间隔限制刷新，绕过部分 Intel 驱动在垂直同步中的忙等待。
-            let delay=Duration::from_secs_f64(1.0/60.0).saturating_sub(self.frame_at.elapsed());
+            let delay=frame_interval.saturating_sub(self.frame_at.elapsed());
             if !delay.is_zero(){std::thread::sleep(delay);}
             self.frame_at=Instant::now();
         }
@@ -784,22 +789,42 @@ impl eframe::App for Shell {
                 self.system_ready=true;
                 self.fullscreen=observation.fullscreen;
             }
+            if let Some(rx) = &self.capture_rx {
+                match rx.poll() {
+                    Ok(result) => {
+                        self.capture_rx = None;
+                        match result {
+                            Ok(()) => self.capture_hidden_until = Some(Instant::now() + Duration::from_millis(750)),
+                            Err(message) => { self.capture_hidden_until = None; self.app.capture_failed(message); },
+                        }
+                    },
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        self.capture_rx = None; self.capture_hidden_until = None;
+                        self.app.capture_failed(daozai::tr!("截图工具启动未完成，请重试", "Capture tool launch did not complete. Retry."));
+                    },
+                    Err(std::sync::mpsc::TryRecvError::Empty) => if rx.expired(Instant::now()) {
+                        self.capture_rx = None; self.capture_hidden_until = None;
+                        self.app.capture_failed(daozai::tr!("工具启动超时，结果未确认；工具仍可能启动，请检查后再试", "Capture launch timed out; the tool may still start. Check it before retrying."));
+                    },
+                }
+            }
             if let Some(request) = &self.capture {
                 let now = Instant::now();
                 if request.expired(now) {
                     self.capture = None;
                     self.app.capture_failed(daozai::tr!("无法启动截图，请松开辅助键后重试", "Could not start capture. Release modifier keys and try again."));
                 } else if request.ready(now) && !daozai::system_capture::modifiers_down() {
-                    let kind = self.capture.take().unwrap().kind;
-                    match daozai::system_capture::launch(kind) {
-                        Ok(()) => self.capture_hidden_until = Some(now + Duration::from_millis(750)),
+                    let request = self.capture.take().unwrap();
+                    match daozai::system_capture::start(request.kind, request.tool, ctx.clone()) {
+                        Ok(rx) => { self.capture_rx = Some(rx); self.capture_hidden_until = None; },
                         Err(message) => self.app.capture_failed(message),
                     }
                 }
             }
-            let capture_hidden = self.capture.is_some() || self.capture_hidden_until.is_some_and(|at| Instant::now() < at);
-            if capture_hidden { ctx.request_repaint_after(Duration::from_millis(16)); }
-            self.hidden=capture_hidden || !self.app.dragging_position() && daozai::display_layout::hide_for_fullscreen(self.app.settings.hide_fullscreen,self.fullscreen,daozai::display_layout::selected(&self.app.displays,&self.app.settings.display_id).map(|d|d.bounds));
+            if self.native.is_none() { self.app.ai_overlay_unavailable(); }
+            let capture_hidden = self.capture.is_some() || self.capture_rx.is_some() || self.capture_hidden_until.is_some_and(|at| Instant::now() < at);
+            if capture_hidden { ctx.request_repaint_after(Duration::from_millis(if self.capture_rx.is_some() {100} else {16})); }
+            self.hidden=capture_hidden || self.app.ai_overlay_hidden() || !self.app.dragging_position() && daozai::display_layout::hide_for_fullscreen(self.app.settings.hide_fullscreen,self.fullscreen,daozai::display_layout::selected(&self.app.displays,&self.app.settings.display_id).map(|d|d.bounds));
             // 毛玻璃：在岛体左右两侧和画布底边（都在窗口区域之外）取样，估计岛背后的明暗。
             if self.app.effective_skin().is_glass() && !self.hidden {
                 let sampler=self.backdrop.get_or_insert_with(daozai::backdrop::Sampler::start);
@@ -1064,8 +1089,9 @@ impl eframe::App for Shell {
                     result
                 });
                 let retry_full = shot.is_some() && result.is_none();
-                let startup_capture=(!self.hidden && native.waiting_for_first_layered_frame())
-                    .then(||self.frame_at+Duration::from_secs_f64(1.0/60.0));
+                let readback_visible=!self.hidden && !env.screen_locked;
+                let startup_capture=(readback_visible && native.waiting_for_first_layered_frame())
+                    .then(||self.frame_at+frame_interval);
                 // 若首张截图没产生回调，也继续尝试，直到正常交接或走轮廓回退。
                 if let Some(deadline)=startup_capture {schedule_repaint(ctx,deadline.saturating_duration_since(Instant::now()));}
                 // 动画刚停稳时也交付最后一帧，避免最终位置延迟到下一次闲置刷新。
@@ -1073,8 +1099,9 @@ impl eframe::App for Shell {
                 if !capture_transition {
                     self.layered_capture_bounds = egui::Rect::NOTHING;
                 }
-                let interactive=other_input || capture_transition || startup_capture.is_some();
-                if result != Some(false) || interactive {
+                let synchronized=daozai::layered::synchronized_readback(readback_visible,out.animating,out.repaint_after,frame_interval);
+                let interactive=other_input || capture_transition || startup_capture.is_some() || synchronized;
+                if daozai::layered::needs_readback(readback_visible,result,interactive) {
                     // 输入结束后，短暂的切换过渡仍需逐帧交付。
                     let now=Instant::now();
                     match daozai::layered::readback_delay(self.readback_at,now,interactive,out.repaint_after) {
@@ -1082,13 +1109,13 @@ impl eframe::App for Shell {
                             self.readback_at=Some(now);
                             let data=if let Some(deadline)=startup_capture {
                                 egui::UserData::new(eframe::InteractiveCapture { deadline, region: None })
-                            } else if capture_transition && self.app.render_compat_running {
+                            } else if capture_transition || synchronized {
                                 let region = native.layered_readback_surface().filter(|_| !retry_full).and_then(|surface| {
                                     self.layered_capture_bounds = self.layered_capture_bounds.union(ctx.paint_bounds()).union(out.region);
                                     daozai::layered::readback_region(surface, self.layered_capture_bounds, ctx.pixels_per_point())
                                 });
                                 egui::UserData::new(eframe::InteractiveCapture {
-                                    deadline: self.frame_at + Duration::from_secs_f64(1.0 / 60.0),
+                                    deadline: self.frame_at + frame_interval,
                                     region,
                                 })
                             } else {Default::default()};
@@ -1119,6 +1146,7 @@ impl eframe::App for Shell {
             let (wait,timings)=native.update(region, hit, if self.hidden{None}else{out.notice_hit.map(r)},if self.hidden{None}else{out.file_drop_zone.map(r)},glass,out.blur,ppp, out.editing && !self.hidden, !self.hidden && out.expanded,if self.hidden {None}else{out.resident_clip.as_deref()});
             if self.hidden {
                 if let Some(request) = &mut self.capture { request.mark_hidden(Instant::now()); }
+                if self.app.ai_overlay_hidden() { self.app.ai_overlay_hidden_applied(); }
             }
             let repaint_start=Instant::now();
             if let Some(wait)=wait {
@@ -1242,6 +1270,18 @@ impl eframe::App for Shell {
                 Cmd::AddFiles=>{
                     #[cfg(windows)] match daozai::system::pick_files(){Ok(files)=>if !files.is_empty(){self.app.on_drop(files);self.app.show_page(3);},Err(e)=>self.app.say(daozai::tr!("无法选择文件：{}", "Could not select files: {}";e.code()))}
                 },
+                Cmd::ChooseImage=>{
+                    #[cfg(windows)] match daozai::system::pick_files_for(daozai::tr!("选择图片（PNG、JPEG、WebP）", "Choose an image (PNG, JPEG, WebP)"), false) {
+                        Ok(files)=>if !files.is_empty(){self.app.import_image_files(files);},
+                        Err(e)=>self.app.say(daozai::tr!("无法选择图片：{}", "Could not select the image: {}";e.code())),
+                    }
+                },
+                Cmd::ChooseAiProgram=>{
+                    #[cfg(windows)] match daozai::system::pick_files_for(daozai::tr!("选择 Codex CLI 程序（codex.exe）", "Choose Codex CLI (codex.exe)"), false) {
+                        Ok(files)=>if let Some(path)=files.into_iter().next(){self.app.ai_program_selected(path);},
+                        Err(e)=>self.app.say(daozai::tr!("无法选择 Codex 程序：{}", "Could not choose Codex: {}";e.code())),
+                    }
+                },
                 Cmd::DragFile(p)=>{
                     #[cfg(windows)] if let Err(e)=daozai::system::drag_file(&p){self.app.say(daozai::tr!("无法拖出文件：{}", "Could not drag out the file: {}";e.code()));}
                     ctx.input_mut(|i| i.pointer=Default::default());
@@ -1271,14 +1311,25 @@ impl eframe::App for Shell {
                     self.volume_quiet=PollClock::now();
                 },
                 Cmd::Control(action)=>self.control_action(action),
+                Cmd::ChooseCaptureTool(kind)=>{
+                    #[cfg(windows)] self.app.capture_tool_file(kind,
+                        daozai::system::pick_files_for(daozai::tr!("选择截图或录屏工具的 EXE", "Choose the capture tool's EXE"), false)
+                            .map(|paths| paths.into_iter().next()).map_err(|e| e.to_string()), self.t0.elapsed().as_secs_f64());
+                    #[cfg(not(windows))] let _ = kind;
+                },
                 Cmd::SystemCapture(kind)=>{
                     #[cfg(windows)] {
+                        if self.capture.is_some() || self.capture_rx.is_some() {
+                            self.app.say(daozai::tr!("截图/录屏工具正在启动，请稍候", "Capture tool is starting. Please wait."));
+                            continue;
+                        }
                         if self.native.is_none() {
                             self.app.capture_failed(daozai::tr!("当前窗口无法隐藏，请重启岛仔后再试", "The current window cannot be hidden. Restart Daozai and try again."));
                             continue;
                         }
                         self.app.collapse_for_capture();
-                        self.capture = Some(daozai::system_capture::Pending::new(kind));
+                        let tool = if kind == daozai::system_capture::Kind::Screenshot { self.app.settings.screenshot_tool.clone() } else { self.app.settings.recording_tool.clone() };
+                        self.capture = Some(daozai::system_capture::Pending::new(kind, tool));
                         ctx.request_repaint_after(Duration::from_millis(16));
                     }
                     #[cfg(not(windows))] {
@@ -1346,8 +1397,8 @@ impl eframe::App for Shell {
         }
         self.app.mail_reader_ui(ctx);
         // 交互切换以帧起点为准，扣掉本帧已经花费的时间。
-        #[cfg(windows)] let repaint_after=if self.hidden {Duration::from_secs(1)}
-            else if interactive_transition {out.repaint_after.saturating_sub(self.frame_at.elapsed())}
+        #[cfg(windows)] let repaint_after=if self.hidden || env.screen_locked {Duration::from_secs(1)}
+            else if interactive_transition || out.repaint_after<=frame_interval {out.repaint_after.saturating_sub(self.frame_at.elapsed())}
             else {out.repaint_after};
         #[cfg(not(windows))] let repaint_after=out.repaint_after;
         schedule_repaint(ctx,repaint_after);
@@ -1509,7 +1560,7 @@ mod repaint_tests {
 
     #[test]
     fn background_repaint_keeps_the_requested_frame_interval(){
-        for fps in [60.0,30.0,20.0,10.0,1.0] {
+        for fps in [120.0,60.0,30.0,20.0,10.0,1.0] {
             let interval=Duration::from_secs_f64(1.0/fps);
             let actual=scheduled_delay(interval,false);
             assert!(actual.abs_diff(interval)<Duration::from_micros(1),"目标 {fps} 帧不应被提前唤醒：{actual:?}");
@@ -1655,6 +1706,10 @@ mod open_path_tests {
 }
 
 fn main() -> std::process::ExitCode {
+    // 管理员内存清理只运行固定的一次性动作，不读取设置、插件或启动第二个岛仔。
+    if let Some(code) = daozai::system_controls::admin_memory::command(std::env::args_os().skip(1)) {
+        std::process::exit(code as i32);
+    }
     // 在配置、诊断、插件和单实例初始化前处理短时管理员任务。
     #[cfg(windows)]
     if let Some(code) = daozai::system_controls::memory_optimization_command(std::env::args_os()) {

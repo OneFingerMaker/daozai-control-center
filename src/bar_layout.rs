@@ -17,9 +17,10 @@ pub(crate) const PET: usize = 9;
 pub(crate) const WEATHER_WIDTH: f32 = 38.0;
 pub(crate) const PERFORMANCE: usize = 10;
 pub(crate) const BLUETOOTH:usize=11;
-const WIDTHS: [f32; 12] = [44.0,20.0,27.0,27.0,27.0,WEATHER_WIDTH,14.0,crate::focus_bar::WIDTH,20.0,32.0,0.0,0.0];
+pub(crate) const IMAGE_TASKS: usize = 12;
+const WIDTHS: [f32; 13] = [44.0,20.0,27.0,27.0,27.0,WEATHER_WIDTH,14.0,crate::focus_bar::WIDTH,20.0,32.0,0.0,0.0,48.0];
 
-pub(crate) const DEFAULT_ORDER: [usize;9]=[BATTERY,PET,CLOCK,WEATHER,QUOTA,MUSIC,FOCUS,PERFORMANCE,BLUETOOTH];
+pub(crate) const DEFAULT_ORDER: [usize;10]=[BATTERY,PET,CLOCK,WEATHER,QUOTA,MUSIC,FOCUS,PERFORMANCE,BLUETOOTH,IMAGE_TASKS];
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ResidentItem {
@@ -61,6 +62,9 @@ impl ResidentItem {
         }
         if (6..=8).contains(&builtin_count) && !order.contains(&BLUETOOTH.into()) {
             order.push(BLUETOOTH.into());
+        }
+        if !order.contains(&IMAGE_TASKS.into()) {
+            order.push(IMAGE_TASKS.into());
         }
         if order.iter().any(|item| matches!(item, Self::Builtin(slot) if !DEFAULT_ORDER.contains(slot)))
             || !DEFAULT_ORDER.iter().all(|&slot| order.contains(&slot.into())) {
@@ -135,6 +139,9 @@ impl Layout {
     pub fn append_bluetooth(&mut self,width:f32){
         self.append_slot(BLUETOOTH,width);
     }
+    pub fn append_image_tasks(&mut self){
+        self.append_slot(IMAGE_TASKS,WIDTHS[IMAGE_TASKS]);
+    }
     fn append_slot(&mut self,slot:usize,width:f32){
         let extra=width+12.0;for x in self.x.iter_mut().flatten(){*x-=extra/2.0;}
         self.width+=extra;self.widths[slot]=width;self.x[slot]=Some(self.width/2.0-16.0-width/2.0);
@@ -184,7 +191,7 @@ impl Layout {
         let original=self.x.clone();
         let mut cursor=original.iter().enumerate().filter_map(|(i,x)|x.map(|x|x-self.widths[i]/2.0)).fold(f32::INFINITY,f32::min);
         let unlisted_pins = self.pinned_slots().filter(|slot| !order.contains(slot));
-        for slot in order.iter().copied().chain(std::iter::once(BELL)).chain(unlisted_pins) {
+        for slot in order.iter().copied().chain((!order.contains(&IMAGE_TASKS)).then_some(IMAGE_TASKS)).chain(std::iter::once(BELL)).chain(unlisted_pins) {
             let slots:Vec<usize>=if slot==QUOTA{self.quota_slots().collect()}else{vec![slot]};
             let left=slots.iter().filter_map(|&i|original[i].map(|x|x-self.widths[i]/2.0)).fold(f32::INFINITY,f32::min);
             let right=slots.iter().filter_map(|&i|original[i].map(|x|x+self.widths[i]/2.0)).fold(f32::NEG_INFINITY,f32::max);
@@ -253,6 +260,62 @@ impl Motion {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn image_tasks_migrate_old_orders_without_moving_existing_items(){
+        for old in ["7,6,2,0,9,1", "7,6,2,0,5,9,1,10", "7,6,2,0,5,9,1,10,11", "plugin:before,7,6,2,0,5,9,1,10,11,plugin:after"] {
+            let migrated=ResidentItem::parse_order(old);
+            assert_eq!(migrated.last(),Some(&IMAGE_TASKS.into()));
+            let old_items:Vec<_>=old.split(',').map(|key|if let Some(id)=key.strip_prefix("plugin:") {ResidentItem::Plugin(id.into())} else {ResidentItem::Builtin(key.parse().unwrap())}).collect();
+            let preserved:Vec<_>=migrated.iter().filter(|item|old_items.contains(item)).cloned().collect();
+            assert_eq!(preserved,old_items);
+            let encoded=migrated.iter().map(ResidentItem::key).collect::<Vec<_>>().join(",");
+            assert_eq!(ResidentItem::parse_order(&encoded),migrated);
+        }
+        let current="12,7,6,2,0,5,9,1,10,11,plugin:after";
+        assert_eq!(ResidentItem::parse_order(current).iter().map(ResidentItem::key).collect::<Vec<_>>().join(","),current);
+        for invalid in ["0,0,1,2,5,6,7,9,10,11", "0,1,2", "0,1,2,5,6,7,9,10,99", "12,12,0,1,2,5,6,7,9,10,11"] {
+            assert!(ResidentItem::parse_order(invalid).is_empty());
+        }
+    }
+
+    #[test]
+    fn image_task_slot_keeps_extra_quotas_and_custom_orders_separate(){
+        for quotas in 0..=8 {
+            let mut layout=Layout::new(true,quotas,true,true,false,true,true);
+            let width=layout.width;
+            layout.append_image_tasks();
+            assert_eq!(layout.width,width+60.0);
+            assert_eq!(layout.widths[IMAGE_TASKS],48.0);
+            assert!(!layout.quota_slots().any(|slot|slot==IMAGE_TASKS));
+            let mut order=DEFAULT_ORDER.to_vec();order.reverse();
+            layout.reorder(&order);
+            let mut boxes:Vec<_>=layout.x.iter().enumerate().filter_map(|(slot,x)|x.map(|x|(x-layout.widths[slot]/2.0,x+layout.widths[slot]/2.0))).collect();
+            boxes.sort_by(|a,b|a.0.total_cmp(&b.0));
+            assert!(boxes.windows(2).all(|pair|pair[1].0-pair[0].1>=6.9));
+            let without_tasks:Vec<_>=order.into_iter().filter(|slot|*slot!=IMAGE_TASKS).collect();
+            layout.reorder(&without_tasks);
+            assert!(layout.x[IMAGE_TASKS].unwrap()>layout.x[CLOCK].unwrap());
+        }
+    }
+
+    #[cfg(feature = "sdk-js")]
+    #[test]
+    fn image_task_slot_leaves_plugin_slots_after_all_quota_slots(){
+        for quotas in 0..=8 {
+            let mut layout=Layout::new(true,quotas,false,false,false,false,false);
+            layout.append_image_tasks();
+            layout.append_pinned(&[58.0,72.0],f32::INFINITY);
+            let pins:Vec<_>=layout.pinned_slots().collect();
+            assert_eq!(pins.len(),2);
+            assert!(pins.iter().all(|slot|*slot>IMAGE_TASKS && !layout.quota_slots().any(|quota|quota==*slot)));
+            let order:Vec<_>=[pins[1],IMAGE_TASKS].into_iter().chain(DEFAULT_ORDER.into_iter().filter(|slot|*slot!=IMAGE_TASKS)).collect();
+            layout.reorder(&order);
+            let mut boxes:Vec<_>=layout.x.iter().enumerate().filter_map(|(slot,x)|x.map(|x|(x-layout.widths[slot]/2.0,x+layout.widths[slot]/2.0))).collect();
+            boxes.sort_by(|a,b|a.0.total_cmp(&b.0));
+            assert!(boxes.windows(2).all(|pair|pair[1].0-pair[0].1>=6.9));
+        }
+    }
+
     #[cfg(feature = "sdk-js")]
     #[test]
     fn pinned_slots_share_available_width_without_covering_other_items() {
@@ -334,7 +397,7 @@ mod tests {
         }}
     }
     #[test] fn deepseek_balance_follows_more_and_never_overlaps(){
-        for order in [DEFAULT_ORDER,[FOCUS,MUSIC,QUOTA,CLOCK,WEATHER,PET,BATTERY,PERFORMANCE,BLUETOOTH]] {for quotas in 1..=6 {for battery in [false,true]{
+        for order in [DEFAULT_ORDER,[FOCUS,MUSIC,QUOTA,CLOCK,WEATHER,PET,BATTERY,PERFORMANCE,BLUETOOTH,IMAGE_TASKS]] {for quotas in 1..=6 {for battery in [false,true]{
             let mut layout=Layout::new(battery,quotas,true,true,false,true,false);layout.reorder(&order);layout.balance_tail(quotas-1,76.0);layout.widen_clock(40.0);
             let mut boxes:Vec<_>=layout.x.iter().enumerate().filter_map(|(i,x)|x.map(|x|{let width=layout.widths[i];(x-width/2.0,x+width/2.0)})).collect();boxes.sort_by(|a,b|a.0.total_cmp(&b.0));
             assert!(boxes.windows(2).all(|p|p[1].0-p[0].1>=6.9));assert!(boxes.last().unwrap().1<=layout.width/2.0-15.9);
@@ -343,7 +406,7 @@ mod tests {
     }
     #[test]
     fn clock_12h_keeps_components_separate_in_custom_orders(){
-        for order in [DEFAULT_ORDER,[FOCUS,MUSIC,QUOTA,CLOCK,WEATHER,PET,BATTERY,PERFORMANCE,BLUETOOTH]] {
+        for order in [DEFAULT_ORDER,[FOCUS,MUSIC,QUOTA,CLOCK,WEATHER,PET,BATTERY,PERFORMANCE,BLUETOOTH,IMAGE_TASKS]] {
             for quotas in 0..=5 {
                 let mut layout=Layout::new(true,quotas,true,true,false,true,false);
                 layout.reorder(&order);layout.widen_clock(40.0);
@@ -403,7 +466,7 @@ mod tests {
     }
     #[test]
     fn weather_defaults_after_the_clock_and_preserves_custom_spacing(){
-        for order in [DEFAULT_ORDER,[FOCUS,MUSIC,QUOTA,CLOCK,WEATHER,PET,BATTERY,PERFORMANCE,BLUETOOTH],[QUOTA,MUSIC,CLOCK,WEATHER,PET,FOCUS,BATTERY,PERFORMANCE,BLUETOOTH]] {
+        for order in [DEFAULT_ORDER,[FOCUS,MUSIC,QUOTA,CLOCK,WEATHER,PET,BATTERY,PERFORMANCE,BLUETOOTH,IMAGE_TASKS],[QUOTA,MUSIC,CLOCK,WEATHER,PET,FOCUS,BATTERY,PERFORMANCE,BLUETOOTH,IMAGE_TASKS]] {
             for quotas in 0..=3 {for battery in [false,true] {
                 let mut layout=Layout::new(battery,quotas,true,true,false,true,true);
                 layout.reorder(&order);

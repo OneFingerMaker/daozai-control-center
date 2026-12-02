@@ -322,6 +322,8 @@ impl CpuPowerHold {
 pub(crate) struct Monitor {
     pub latest: Reading,
     pub history: VecDeque<(Instant, Reading)>,
+    /// 界面收到最新采样的时刻，用于短过渡；不改变原始采样及历史。
+    pub received_at: Option<Instant>,
     /// 岛内正在看的页面；切到别的页面或点常驻指标时清空，下次展开回到设置里选的页面。
     pub view: Option<View>,
     /// 最近看过的详情页，退回总览的过渡里继续画它。
@@ -396,6 +398,17 @@ impl Drop for Worker {
 }
 
 impl Monitor {
+    pub(crate) fn smooth_latest(&self, value: impl Fn(&Reading) -> Option<f32>, now: Instant) -> Option<f32> {
+        let (at, reading) = self.history.back()?;
+        let target = value(reading)?;
+        let Some((previous_at, previous)) = self.history.iter().rev().nth(1) else { return Some(target); };
+        let gap = at.saturating_duration_since(*previous_at);
+        let Some(previous) = value(previous).filter(|v| v.is_finite()) else { return Some(target); };
+        if gap.is_zero() || gap >= Duration::from_millis(2500) { return Some(target); }
+        let phase = (now.saturating_duration_since(self.received_at.unwrap_or(*at)).as_secs_f32() / 0.25).clamp(0., 1.);
+        let phase = phase * phase * (3. - 2. * phase);
+        Some(previous + (target - previous) * phase)
+    }
     /// `detail`：展开页正在显示，需要逐核、程序排行等较重的统计。
     #[cfg(test)]
     pub fn tick(&mut self, enabled: bool, visible: bool, detail: bool, temperature: bool, ctx: &egui::Context) {
@@ -409,6 +422,7 @@ impl Monitor {
                 if self.worker.take().is_some() {
                     self.latest = Reading::default();
                     self.history.clear();
+                    self.received_at = None;
                 }
                 self.temperature_since = None;
                 self.cpu_power_hold = CpuPowerHold::default();
@@ -443,6 +457,7 @@ impl Monitor {
                 return;
             };
             let previous = std::mem::replace(&mut self.latest, last.clone());
+            self.received_at = Some(now);
             self.latest.keep_lists(previous);
             // Keep only raw readings in history; hold is for the current UI, not the samples.
             self.latest.cpu_watts = held_watts;

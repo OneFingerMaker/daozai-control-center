@@ -25,7 +25,7 @@ pub const SIDE_HALF_EXTENT: f32 = 150.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum SideItem {
-    Clock, Date(f32), Weather, Battery, Music, Focus, Bell, Wireless, Performance(f32),
+    Clock, Date(f32), Weather, Battery, Music, Focus, Bell, Wireless, ImageTasks, Performance(f32),
     #[cfg(feature="sdk-js")]
     Pinned(usize),
     /// AI 额度：账号下标（None 为「+N」）与高度。
@@ -37,7 +37,7 @@ impl SideItem {
         match self {
             #[cfg(feature="sdk-js")]
             Self::Pinned(_) => PINNED_HEIGHT,
-            Self::Performance(h) | Self::Date(h) => h, Self::Clock => if clock_seconds {46.0}else{32.0}, Self::Weather => 40.0, Self::Wireless=>37.0, Self::Battery => 20.0, Self::Music => 18.0, Self::Focus => 22.0, Self::Bell => 22.0, Self::Quota(_, h) => h }
+            Self::Performance(h) | Self::Date(h) => h, Self::Clock => if clock_seconds {46.0}else{32.0}, Self::Weather => 40.0, Self::Wireless=>37.0, Self::ImageTasks=>32.0, Self::Battery => 20.0, Self::Music => 18.0, Self::Focus => 22.0, Self::Bell => 22.0, Self::Quota(_, h) => h }
     }
 }
 
@@ -62,6 +62,7 @@ impl App {
         if self.pomo.running { items.push(SideItem::Focus); }
         items.extend(self.quota_side_items().into_iter().map(|(index, h)| SideItem::Quota(index, h)));
         if self.notification_bell().is_some() { items.push(SideItem::Bell); }
+        if self.background_task_badge().is_some() { items.push(SideItem::ImageTasks); }
         #[cfg(feature="sdk-js")]
         items.extend((0..self.pinned_displays.len()).map(SideItem::Pinned));
         if !self.settings.resident_order.is_empty() {
@@ -73,6 +74,7 @@ impl App {
                     SideItem::Music => bar::MUSIC,
                     SideItem::Focus => bar::FOCUS,
                     SideItem::Wireless => bar::BLUETOOTH,
+                    SideItem::ImageTasks => bar::IMAGE_TASKS,
                     SideItem::Performance(_) => bar::PERFORMANCE,
                     SideItem::Quota(..) => bar::QUOTA,
                     SideItem::Bell => bar::BELL,
@@ -176,6 +178,7 @@ impl App {
                 SideItem::Date(_) => if let Some(day)=resident_day {day.draw_side(c,cx,mid);},
                 SideItem::Weather => self.draw_side_weather(c,cx,mid),
                 SideItem::Wireless=>self.draw_wireless_side(c,cx,mid),
+                SideItem::ImageTasks=>self.draw_image_task_badge(c,cx,mid,true),
                 SideItem::Battery => paint::battery(c, cx, mid, env.battery, env.charging, 0.72),
                 SideItem::Music => paint::playback_bars(c, cx, mid, self.t, self.media.playing, theme::WHITE),
                 SideItem::Focus => {

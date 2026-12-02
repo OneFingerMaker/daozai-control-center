@@ -1,18 +1,49 @@
-name: Windows 检查
+name: Windows 手动检查与测试版发布
 on:
-  push:
-  pull_request:
+  workflow_dispatch:
+    inputs:
+      confirm_build:
+        description: 已确认构建并发布 Windows 测试安装包
+        required: true
+        type: boolean
+        default: false
 permissions:
   contents: read
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   test:
+    if: github.event_name == 'workflow_dispatch' && inputs.confirm_build
     runs-on: windows-latest
+    timeout-minutes: 90
     env:
-      CARGO_BUILD_JOBS: 1
+      CARGO_BUILD_JOBS: '1'
+      CARGO_INCREMENTAL: '0'
+      DAOZAI_TEST_BUILD: '1'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 检查安装和测试脚本语法
+        shell: pwsh
+        run: |
+          Get-ChildItem installer,scripts,tests -Filter *.ps1 -Recurse | ForEach-Object {
+            $parseErrors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$null,[ref]$parseErrors) | Out-Null
+            if ($parseErrors) { throw ($parseErrors | Out-String) }
+          }
       - name: 安装 Rust stable
-        run: rustup toolchain install stable --profile minimal
+        run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: windows-rust-${{ hashFiles('Cargo.lock', 'vendor/**/Cargo.toml') }}-${{ github.sha }}
+          restore-keys: |
+            windows-rust-${{ hashFiles('Cargo.lock', 'vendor/**/Cargo.toml') }}-
       - name: 验证 HTTP 代理请求格式
         run: cargo +stable test --locked --manifest-path vendor/ureq/Cargo.toml --lib --no-default-features --features tls,gzip --target x86_64-pc-windows-msvc unit::tests
       - name: 测试
@@ -21,29 +52,59 @@ jobs:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
         run: cargo +stable test --locked --all-targets --features record,sdk-js,sdk-material --target x86_64-pc-windows-msvc -- --test-threads=1
-      - name: 检查安装脚本语法
-        shell: pwsh
-        run: |
-          Get-ChildItem installer,scripts -Filter *.ps1 -Recurse | ForEach-Object {
-            $parseErrors = $null
-            [System.Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$null,[ref]$parseErrors) | Out-Null
-            if ($parseErrors) { throw ($parseErrors | Out-String) }
-          }
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - name: 验证发布构建与打包
         shell: pwsh
         run: |
           $compiler = ./scripts/get-nsis.ps1 -Directory $env:RUNNER_TEMP
-          ./scripts/package.ps1 -NsisCompiler $compiler
+          ./scripts/package.ps1 -NsisCompiler $compiler -Preview
       - name: 验证正式程序的诊断归档
         shell: pwsh
         run: ./tests/diagnostics_archive.ps1
+      - name: 验证实际安装包与免安装包
+        shell: pwsh
+        run: ./tests/release_package.ps1
+      - name: 记录构建来源与更新说明
+        shell: pwsh
+        env:
+          BUILD_COMMIT: ${{ github.sha }}
+          BUILD_RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          @("commit=$env:BUILD_COMMIT", "run=$env:BUILD_RUN", 'target=x86_64-pc-windows-msvc', 'features=sdk-js,sdk-material', 'channel=testing', 'bundled_wireless_component=yes') | Set-Content dist/BUILD-INFO.txt -Encoding utf8
+          $document = Get-Content docs/RELEASE_NOTES.md -Raw -Encoding utf8
+          $start = '<!-- release-notes:start -->'
+          $end = '<!-- release-notes:end -->'
+          if ([regex]::Matches($document, [regex]::Escape($start)).Count -ne 1 -or [regex]::Matches($document, [regex]::Escape($end)).Count -ne 1) {
+            throw '发布说明必须且只能包含一对 release-notes 标记'
+          }
+          $begin = $document.IndexOf($start) + $start.Length
+          $finish = $document.IndexOf($end)
+          if ($finish -le $begin) { throw '发布说明标记顺序错误或内容为空' }
+          $notes = $document.Substring($begin, $finish - $begin).Trim()
+          if ([string]::IsNullOrWhiteSpace($notes)) { throw '本次发布说明不能为空' }
+          Set-Content dist/RELEASE-NOTES.md -Value $notes -Encoding utf8NoBOM
+      - name: 保存安装包
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-x64-packages
+          path: |
+            dist/*.exe
+            dist/*.zip
+            dist/SHA256SUMS.txt
+            dist/BUILD-INFO.txt
+            dist/RELEASE-NOTES.md
+          if-no-files-found: error
+          retention-days: 7
   installer:
+    if: github.event_name == 'workflow_dispatch' && inputs.confirm_build
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: 验证安装、升级与卸载
         shell: pwsh
         run: |
@@ -51,3 +112,58 @@ jobs:
           ./tests/native_installer.ps1 -NsisCompiler $compiler
           ./tests/update_installer.ps1
           exit 0
+  publish:
+    name: 发布 Windows 测试版
+    needs: [test, installer]
+    if: github.repository == 'OneFingerMaker/daozai-control-center' && github.ref == 'refs/heads/test/acceptance' && github.event_name == 'workflow_dispatch' && inputs.confirm_build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: 下载已验证的安装包
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-x64-packages
+          path: dist
+      - name: 发布到 Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SOURCE_SHA: ${{ github.sha }}
+          RUN_NUMBER: ${{ github.run_number }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          cd dist
+          # PowerShell writes CRLF; strip carriage returns before Linux checksums.
+          tr -d '\r' < SHA256SUMS.txt | sha256sum --check -
+          tag="windows-test-${RUN_NUMBER}-${RUN_ATTEMPT}"
+          test -s RELEASE-NOTES.md
+          cat > release-notes.md <<EOF
+          Windows x64 测试版。安装请下载 Daozai-Setup-*.exe；免安装使用请选择 ZIP。
+
+          [功能与使用说明](https://github.com/${GH_REPO}/blob/${SOURCE_SHA}/docs/USAGE.md) · [版本记录](https://github.com/${GH_REPO}/blob/${SOURCE_SHA}/docs/RELEASE_NOTES.md)
+
+          EOF
+          cat RELEASE-NOTES.md >> release-notes.md
+          cat >> release-notes.md <<EOF
+
+          ### 安装与保留功能
+
+          - 包含控制中心、亮度、音量、Wi-Fi、内存整理、截图录屏及可选性能曲线。
+          - 保留岛仔原有功能与配置；本次变化以上方更新说明为准。
+          - 无线电量增强组件随包内置。
+          - 安装前退出正在运行的岛仔；安装沿用原岛仔安装位置与配置。
+          - 测试版更新请从本仓库 Releases 下载；系统亮度、Wi-Fi 等硬件效果需在你的 Windows 电脑上确认。
+          - 构建未做代码签名。
+
+          源码：${SOURCE_SHA}
+          构建记录：${RUN_URL}
+          回退：从 Releases 下载上一份测试版并重新安装，卸载保留用户数据。
+          EOF
+          gh release create "$tag" ./*.exe ./*.zip SHA256SUMS.txt BUILD-INFO.txt RELEASE-NOTES.md --target "$SOURCE_SHA" --title "Windows 测试版 #${RUN_NUMBER}.${RUN_ATTEMPT}" --notes-file release-notes.md --prerelease --draft
+          gh release edit "$tag" --draft=false --latest=false
+          release_url="$(gh release view "$tag" --json url --jq .url)"
+          printf '### Windows 测试版已发布\n\n[下载安装包](%s)\n' "$release_url" >> "$GITHUB_STEP_SUMMARY"

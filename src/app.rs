@@ -19,7 +19,6 @@ use crate::theme::{self, size, W};
 use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
 use std::collections::HashMap;
 use std::path::PathBuf;
-#[cfg(feature="sdk-js")]
 use std::time::Duration;
 
 // ---------- 几何（逻辑点；原版 125% 截图 ÷ 1.25） ----------
@@ -219,6 +218,8 @@ pub enum Cmd {
     DisconnectNotifications,
     SetAutostart(bool),
     AddFiles,
+    ChooseImage,
+    ChooseAiProgram,
     DragFile(PathBuf),
     QuotaRefresh,
     QuotaConnected,
@@ -229,6 +230,7 @@ pub enum Cmd {
     ToggleMute,
     /// 打开 Windows 自带的截图或区域录屏界面。
     SystemCapture(crate::system_capture::Kind),
+    ChooseCaptureTool(crate::system_capture::Kind),
     Control(crate::system_controls::Action),
     /// 音量命令携带点击时的播放器身份，避免切换歌曲来源后误调其他应用。
     MusicVolume(Transport,String),
@@ -891,7 +893,10 @@ pub struct App {
     // 切页
     pub(crate) page: usize,
     pub(crate) control_center_open: bool,
+    pub(crate) workbench_return: bool,
     pub(crate) controls: crate::system_controls::State,
+    pub(crate) image_tools: crate::image_task_ui::State,
+    pub(crate) ai_tools: crate::ai_assistant_ui::State,
     page_from: usize,
     #[cfg(feature="sdk-js")]
     status_pages: Vec<(String, String)>,
@@ -1161,7 +1166,10 @@ impl App {
             grip_hover_since: None,
             page: initial_page,
             control_center_open: false,
+            workbench_return: false,
             controls: Default::default(),
+            image_tools: Default::default(),
+            ai_tools: Default::default(),
             page_from: initial_page,
             #[cfg(feature="sdk-js")]
             status_pages,
@@ -1877,16 +1885,78 @@ impl App {
         self.subpage = None;
         self.music_volume_open = false;
         self.control_center_open = true;
+        self.workbench_return = false;
         self.controls.view = crate::system_controls::View::Home;
         self.controls.read = [false; 3];
         self.hover_lock = false;
         self.h.target = self.expanded_height();
     }
 
-    pub fn capture_failed(&mut self, message: impl Into<String>) {
+    pub fn show_workbench(&mut self) {
         self.show_control_center();
+        self.workbench_return = true;
+        self.controls.show(crate::system_controls::View::Workbench);
+    }
+
+    pub fn show_ai_assistant(&mut self) {
+        self.show_control_center();
+        self.workbench_return = true;
+        self.controls.show(crate::system_controls::View::AiAssistant);
+        self.ai_tools.mark_seen();
+        self.h.target = self.expanded_height();
+    }
+
+    pub fn ai_program_selected(&mut self, path: std::path::PathBuf) {
+        self.show_ai_assistant();
+        self.ai_tools.set_codex_program(path);
+    }
+
+    pub(crate) fn background_task_badge(&self) -> Option<String> {
+        self.ai_tools.badge().or_else(|| self.image_tools.badge())
+    }
+
+    pub(crate) fn workbench_developer_page(&self) -> Option<(usize, &'static str)> {
+        #[cfg(all(windows, feature="sdk-js"))]
+        if let Some(index) = self.status_pages.iter().position(|(id, _)| id == crate::codex_live_ui::SAMPLE_ID) {
+            let page = PAGE_NAMES.len() + index;
+            if self.module_on(page) {
+                return Some((page, crate::tr!("开发任务", "Dev tasks")));
+            }
+        }
+        self.module_on(QUOTA_PAGE).then_some((QUOTA_PAGE, crate::tr!("AI 额度", "AI usage")))
+    }
+
+    pub fn capture_tool_file(
+        &mut self,
+        kind: crate::system_capture::Kind,
+        result: Result<Option<std::path::PathBuf>, String>,
+        now: f64,
+    ) {
+        // 原生选择器可能打开很久，返回后给用户完整的保存时间，并保留未保存的草稿。
+        let from_workbench = self.control_center_open && self.workbench_return;
+        self.show_control_center();
+        self.workbench_return = from_workbench;
+        self.controls.show(crate::system_controls::View::CaptureTools);
+        self.controls.capture_kind = kind;
+        self.forced_open_until = now + 4.0;
+        match result {
+            Ok(Some(path)) => {
+                self.controls.capture_drafts[kind.index()].program =
+                    path.to_string_lossy().into_owned();
+                self.controls.capture_message = None;
+            }
+            Ok(None) => {}
+            Err(error) => self.controls.capture_message = Some(Err(error)),
+        }
+    }
+
+    pub fn capture_failed(&mut self, message: impl Into<String>) {
+        let from_workbench = self.workbench_return;
+        self.show_control_center();
+        self.workbench_return = from_workbench;
         self.say(message);
     }
+    pub fn frame_interval(&self) -> Duration { self.settings.frame_rate.interval(self.render_compat_running) }
     pub fn control_requests(&self)->Vec<crate::system_controls::Action> {
         if self.control_center_open && self.open {self.controls.requests()}else{Vec::new()}
     }
@@ -2152,7 +2222,7 @@ impl App {
 
     /// 带过渡地切到某页。`dir` > 0 表示内容从右侧进入。
     pub(crate) fn go(&mut self, page: usize, dir: f32) {
-        if self.module_on(page) { self.control_center_open = false; self.controls.clear_input(); }
+        if self.module_on(page) { self.control_center_open = false; self.workbench_return = false; self.controls.clear_input(); }
         if page == self.page || !self.module_on(page) { return; }
         #[cfg(feature="sdk-js")]
         self.plugins.clear_island_prompts();
@@ -2206,6 +2276,8 @@ impl App {
 
     pub(crate) fn cancel_edit(&mut self) {
         self.controls.clear_input();
+        self.image_tools.cancel_drag();
+        self.image_tools.end_keyboard_session();
         #[cfg(feature="sdk-js")]
         {self.plugin_form_focused=false;}
         self.settings_editing=false;
@@ -2432,7 +2504,13 @@ impl App {
     }
 
     fn page_content_height(&self)->f32 {
-        if self.control_center_open { return crate::control_center::HEIGHT; }
+        if self.control_center_open {
+            return match self.controls.view {
+                crate::system_controls::View::Images => crate::image_task_ui::HEIGHT,
+                crate::system_controls::View::AiAssistant => crate::ai_assistant_ui::HEIGHT,
+                _ => crate::control_center::HEIGHT,
+            };
+        }
         #[cfg(feature="sdk-js")]
         {
             if let Some(index)=self.page.checked_sub(PAGE_NAMES.len()) {
@@ -2462,6 +2540,8 @@ impl App {
     // ---------------------------------------------------------------
     pub fn frame(&mut self, ui: &mut egui::Ui, win: Rect, env: &Env) -> FrameOut {
         let ctx = ui.ctx().clone();
+        self.poll_image_tasks(&ctx);
+        self.poll_ai_assistant(&ctx);
         #[cfg(feature="sdk-js")]
         {
             self.pet.expressions.set_sheets(self.plugins.appearance_pet());
@@ -2547,6 +2627,7 @@ impl App {
         let performance_detail=performance_visible && self.open && self.page==PERFORMANCE_PAGE && !self.control_center_open;
         let resident_power=if performance_requested && performance_visible && !self.open { self.settings.performance_visible_metrics() & crate::performance::Metric::POWER_MASK } else {0};
         self.performance.tick_requested(self.module_on(PERFORMANCE_PAGE)||control_charts,performance_visible,performance_detail,self.module_on(PERFORMANCE_PAGE)&&self.settings.performance_temperature,resident_power,&ctx);
+        let performance_repaint = self.performance_frame_delay(performance_visible, std::time::Instant::now());
         // 鼠标移开收起再移回来，接着看刚才的详情；切到别的页面才回到设置里的起始页。
         if self.page!=PERFORMANCE_PAGE {self.performance.view=None;}
         if self.performance_on_bar() {layout.add_performance(self.settings.performance_bar.width(self.live_performance_metrics(),&self.settings.performance_metric_order));}
@@ -2568,6 +2649,7 @@ impl App {
         // 放不下整组时不挤压其他常驻项，整组隐藏。
         let wireless_w=self.wireless_bar_width();
         if !wireless.is_empty()&&wireless_w<=self.resident_limit()-layout.width-12.0 {layout.append_bluetooth(wireless_w);}
+        if self.background_task_badge().is_some() {layout.append_image_tasks();}
         #[cfg(feature="sdk-js")]
         {
             let suppress = self.plugin_pins_suppressed(env);
@@ -2655,7 +2737,14 @@ impl App {
         };
         #[cfg(not(all(windows, feature="sdk-js")))]
         let plugin_drop_hovered = false;
-        let hovering_files = self.settings.visible_pages[3] && hovering_files && !plugin_drop_hovered;
+        let image_drop_target = self.image_drop_active();
+        let image_hovered = image_drop_target && hovering_files && !plugin_drop_hovered;
+        let dropped = if image_drop_target && !dropped.is_empty() {
+            ctx.input_mut(|input| input.raw.dropped_files.clear());
+            self.import_image_files(dropped);
+            Vec::new()
+        } else { dropped };
+        let hovering_files = self.settings.visible_pages[3] && hovering_files && !plugin_drop_hovered && !image_drop_target;
         if !dropped.is_empty() && self.settings.visible_pages[3] {
             self.on_drop(dropped);
             self.show_page(3);
@@ -2721,6 +2810,14 @@ impl App {
         }
         #[cfg(feature="sdk-js")]
         self.handle_plugin_keyboard(&ctx, env, plugin_notice_detail);
+        if self.control_center_open && self.controls.view == crate::system_controls::View::AiAssistant {
+            self.ai_tools.handle_escape(&ctx);
+        }
+        if self.control_center_open && self.controls.view == crate::system_controls::View::Images {
+            if !self.image_tools.handle_discard_escape(&ctx) {
+                self.image_tools.handle_detail_escape(&ctx);
+            }
+        }
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.is_editing() {
             if self.calendar.draft.as_mut().is_none_or(|draft|draft.picker.take().is_none()) {
                 self.cancel_edit();
@@ -2799,13 +2896,13 @@ impl App {
             }
         } else {self.wheel_delta=0.0;}
         let volume_dragging=self.music_volume_open && ctx.is_being_dragged(egui::Id::new(("card-drag",true,"m-volume-track")))
-            || self.control_center_open && ["control-center-volume","control-center-brightness"].iter().any(|id|ctx.is_being_dragged(egui::Id::new(("card-drag",true,*id))));
+            || self.control_center_open && ["control-center-volume","control-center-brightness","image-redaction-canvas","image-quality"].iter().any(|id|ctx.is_being_dragged(egui::Id::new(("card-drag",true,*id))));
         if opening_area_hovered && !page_hover && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.hover_lock = true;
         }
         let hover_wants_open = (page_hover || self.open && opening_area_hovered) && !self.hover_lock
             && (self.compact_notices() || self.notice.is_none() || self.open);
-        let want = plugin_notice_detail || self.hold_open || hover_wants_open || self.open && on_notice || (self.open && self.t<self.forced_open_until) || self.drag_hot || plugin_drop_hovered || volume_dragging || (self.is_editing() && self.open);
+        let want = plugin_notice_detail || self.hold_open || hover_wants_open || self.open && on_notice || (self.open && self.t<self.forced_open_until) || self.drag_hot || plugin_drop_hovered || image_hovered || volume_dragging || (self.is_editing() && self.open);
         #[cfg(feature="sdk-js")]
         let want = {
             if env.screen_locked || env.fullscreen_hidden || self.status_values_blocked(env) || plugin_notice_detail {
@@ -3169,15 +3266,18 @@ impl App {
         };
         #[cfg(not(feature="sdk-js"))]
         let (pinned_repaint, pinned_animating, pinned_animation_ended) = (None,false,false);
-        let animating=transitioning || ambient || canvas_animating || pinned_animating || pet_visible && self.pet.state!=PetState::Sleeping;
-        // 交互形变保持 60 帧，媒体 30 帧；小表情 20 帧，睡眠 10 帧，静态界面每秒核对提醒。
-        let repaint_after=std::time::Duration::from_secs_f64(if transitioning{1.0/60.0}else if ambient{1.0/30.0}else if pet_visible{if self.pet.state==PetState::Sleeping{0.1}else{0.05}}else{1.0})
+        let animating=transitioning || ambient || performance_repaint.is_some() || canvas_animating || pinned_animating || pet_visible && self.pet.state!=PetState::Sleeping;
+        // 动画与实时数据采用所选帧率；宠物保留自身节奏，静态界面每秒核对提醒。
+        let repaint_after=(if transitioning || ambient {self.frame_interval()} else {std::time::Duration::from_secs_f64(if pet_visible{if self.pet.state==PetState::Sleeping{0.1}else{0.05}}else{1.0})})
+            .min(performance_repaint.unwrap_or(std::time::Duration::MAX))
             .min(canvas_repaint.unwrap_or(std::time::Duration::MAX))
             .min(pinned_repaint.unwrap_or(std::time::Duration::MAX));
         #[cfg(feature="sdk-js")]
         let repaint_after=if pet_visible {
             repaint_after.min(self.pet.body_frame_delay().unwrap_or(std::time::Duration::MAX))
         } else { repaint_after };
+        let repaint_after = if self.image_tools.pending() || self.ai_tools.pending() { repaint_after.min(Duration::from_millis(100)) } else { repaint_after };
+        let repaint_after = if env.screen_locked || env.fullscreen_hidden {Duration::from_secs(1)} else {repaint_after.max(self.frame_interval())};
         cmds.append(&mut self.pending);
         let next_hit=if side {self.side_hit_rect(win,self.progress(),self.page_height.pos).translate(offset)} else {orient(self.hit_rect(cx,top,self.progress()))};
         #[cfg(feature="sdk-js")]
@@ -3212,9 +3312,10 @@ impl App {
         let editing = editing || self.plugin_keyboard.is_some() && self.open;
         let shelf_drop_zone = || self.settings.visible_pages[3].then(||rel(if side {self.island_rect(win,PW,self.expanded_height()).translate(offset)} else {orient(Rect::from_min_size(Pos2::new(cx-PW/2.0,top),Vec2::new(PW,96.0)))}));
         #[cfg(all(windows, feature="sdk-js"))]
-        let file_drop_zone = self.active_file_drop(env).map(|_| rel(panel.intersect(win))).or_else(shelf_drop_zone);
+        let file_drop_zone = self.active_file_drop(env).map(|_| rel(panel.intersect(win)))
+            .or_else(|| self.image_drop_active().then(|| rel(panel.intersect(win)))).or_else(shelf_drop_zone);
         #[cfg(not(all(windows, feature="sdk-js")))]
-        let file_drop_zone = shelf_drop_zone();
+        let file_drop_zone = self.image_drop_active().then(|| rel(panel.intersect(win))).or_else(shelf_drop_zone);
         FrameOut {
             geometry_transitioning,
             region: rel(floating_toast.into_iter().chain(self.shelf_menu_rect.map(|r|r.union(r + ctx.style().visuals.popup_shadow.margin()).expand(1.0 / ctx.pixels_per_point()))).fold(region,Rect::union).intersect(ui.max_rect())),
@@ -4178,6 +4279,7 @@ impl App {
             if let Some(x)=layout.x[bar::PERFORMANCE] {self.performance_bar(&c,local_cx+x);}
             self.draw_wireless_bar(&c,local_cx,&layout);
             if let Some(x)=layout.x[bar::WEATHER] { self.draw_pill_weather(&c,local_cx+x,&layout); }
+            if let Some(x)=layout.x[bar::IMAGE_TASKS] { self.draw_image_task_badge(&c,local_cx+x,15.0,false); }
             #[cfg(feature="sdk-js")]
             {
                 let theme = self.pinned_canvas_theme();
@@ -4467,8 +4569,8 @@ impl App {
         if all_pages.is_empty() { return; }
         if all_pages.len() == 1 {
             if self.draw_control_center_shortcut(c, PW / 2.0, self.page_height.pos - 13.0) {
-                if self.control_center_open { self.control_center_open = false; self.controls.clear_input(); }
-                else { self.show_control_center(); }
+                if self.control_center_open { self.control_center_open = false; self.workbench_return = false; self.controls.clear_input(); }
+                else { self.show_workbench(); }
             }
             return;
         }
@@ -4597,8 +4699,8 @@ impl App {
             self.go(i, dir);
         }
         if center_clicked {
-            if self.control_center_open { self.control_center_open = false; self.controls.clear_input(); }
-            else { self.show_control_center(); }
+            if self.control_center_open { self.control_center_open = false; self.workbench_return = false; self.controls.clear_input(); }
+            else { self.show_workbench(); }
         }
     }
 

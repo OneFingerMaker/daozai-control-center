@@ -28,9 +28,20 @@ pub fn image_hash(size: [usize; 2], rgba: &[u8]) -> u64 {
     h
 }
 
-/// 画面自己在动（歌词滚动、动效）而没有用户输入时，两次读回的最小间隔：约 30 帧/秒。
-/// 每次读回都要 GPU 回传整帧、换通道再交给系统合成，2 倍缩放下每帧约 2ms，60 帧/秒会持续占掉十几个百分点的单核。
-pub const AMBIENT_READBACK: std::time::Duration = std::time::Duration::from_millis(33);
+/// 普通读回最高约 60 帧/秒；低帧率动画保留自己的间隔。
+/// 高速动画另用同步和区域读回，减少排队与 GPU 回传开销。
+pub const AMBIENT_READBACK: std::time::Duration = std::time::Duration::from_nanos(16_666_667);
+
+/// 高帧率动画使用当帧提交、下一帧收取的同步路径，避免截图排队再多隔一帧。
+pub fn synchronized_readback(visible: bool, animating: bool, pace: std::time::Duration, frame_interval: std::time::Duration) -> bool {
+    // SDK 的 30 FPS 预算向上取整，而配置间隔就近取整，两者可能相差 1ns。
+    visible && animating && pace <= frame_interval.saturating_add(std::time::Duration::from_nanos(1))
+}
+
+/// 隐藏或锁屏时只收取已有结果，不因残留截图事件、动画或输入再发起读回。
+pub fn needs_readback(visible: bool, last_result: Option<bool>, interactive: bool) -> bool {
+    visible && (last_result != Some(false) || interactive)
+}
 
 pub fn readback_region(surface: [u32; 2], bounds: Rect, pixels_per_point: f32) -> Option<ReadbackRegion> {
     if !bounds.is_positive() || !pixels_per_point.is_finite() || pixels_per_point <= 0.0 {
@@ -54,7 +65,7 @@ pub fn readback_region(surface: [u32; 2], bounds: Rect, pixels_per_point: f32) -
 
 /// 这一帧要不要请求下一次读回：`None` 立即请求；`Some(d)` 先等 d 再重绘、到时再请求（保证最后一帧不会漏掉）。
 /// 拖动、悬停、点击等有输入的帧保持满帧，跟手不打折扣。
-/// `pace` 是界面自己要求的重绘间隔（宠物 20 帧 / 睡眠 10 帧 / 媒体 30 帧）：读回不能比它更密。
+/// `pace` 是界面自己要求的重绘间隔：一般读回最高 60 帧，宠物等低帧率动画仍按自身节奏。
 /// 否则每次读回产生的截图事件会再触发一帧、发现画面变了又读回，把只需 10 帧的宠物动画带到约 60 帧（#170 排查，DX12 下闲置约占 17% 单核）。
 pub fn readback_delay(last: Option<std::time::Instant>, now: std::time::Instant, interactive: bool, pace: std::time::Duration) -> Option<std::time::Duration> {
     if interactive { return None; }
@@ -379,9 +390,9 @@ mod tests {
         let media = Duration::from_millis(33);
         assert_eq!(readback_delay(None, now, false, media), None, "第一次读回不等待");
         assert_eq!(readback_delay(Some(now), now + Duration::from_millis(10), false, media), Some(Duration::from_millis(23)), "动画期间未到间隔时延后");
-        assert_eq!(readback_delay(Some(now), now + AMBIENT_READBACK, false, media), None, "到间隔立即读回");
+        assert_eq!(readback_delay(Some(now), now + media, false, media), None, "到界面要求的间隔立即读回");
         assert_eq!(readback_delay(Some(now), now + Duration::from_millis(1), true, Duration::from_millis(100)), None, "有输入时保持满帧");
-        assert_eq!(readback_delay(Some(now), now + Duration::from_millis(1), false, Duration::from_millis(16)), Some(Duration::from_millis(32)), "界面要 60 帧时读回仍不超过约 30 次/秒");
+        assert_eq!(readback_delay(Some(now), now + Duration::from_millis(1), false, Duration::from_millis(16)), Some(AMBIENT_READBACK - Duration::from_millis(1)), "兼容读回允许约 60 帧，不再固定等 33ms");
         // 每 16.7ms 来一帧（截图事件会不断触发新帧），持续 1 秒：读回次数跟着界面自己的节奏走。
         let count = |pace: Duration| {
             let (mut last, mut count) = (None, 0);
@@ -394,6 +405,39 @@ mod tests {
         assert!((28..=31).contains(&count(media)), "歌词等媒体动画约 30 次/秒，实际 {}", count(media));
         assert!((9..=11).contains(&count(Duration::from_millis(100))), "宠物睡眠只需约 10 次/秒，实际 {}", count(Duration::from_millis(100)));
         assert!((19..=21).contains(&count(Duration::from_millis(50))), "宠物表情约 20 次/秒，实际 {}", count(Duration::from_millis(50)));
+    }
+
+    #[test]
+    fn compatibility_readback_supports_sixty_but_keeps_low_rate_and_idle_pacing() {
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        let count = |pace: Duration| {
+            let (mut last, mut count) = (None, 0);
+            for frame in 0..120u64 {
+                let at = now + Duration::from_nanos(frame * 8_333_334);
+                if readback_delay(last, at, false, pace).is_none() { last = Some(at); count += 1; }
+            }
+            count
+        };
+        for (pace, expected) in [(Duration::from_secs_f64(1./30.),30), (AMBIENT_READBACK,60),
+            (Duration::from_secs_f64(1./120.),60), (Duration::from_millis(100),10), (Duration::from_secs(1),1)] {
+            assert_eq!(count(pace), expected, "{pace:?}");
+        }
+        assert!(synchronized_readback(true, true, AMBIENT_READBACK, AMBIENT_READBACK));
+        assert!(synchronized_readback(true, true, Duration::from_secs_f64(1./30.), Duration::from_secs_f64(1./30.)));
+        assert!(synchronized_readback(true, true, Duration::from_nanos(33_333_334), Duration::from_secs_f64(1./30.)), "SDK rounding must not disable synchronized 30 FPS readback");
+        assert!(!synchronized_readback(false, true, AMBIENT_READBACK, AMBIENT_READBACK), "hidden media must not create a screenshot feedback loop");
+        assert!(!synchronized_readback(true, false, AMBIENT_READBACK, AMBIENT_READBACK));
+        assert!(!synchronized_readback(true, true, Duration::from_millis(50), AMBIENT_READBACK), "20 FPS pet must not start a 60 FPS capture loop");
+        assert!(!synchronized_readback(true, true, Duration::from_secs(1), AMBIENT_READBACK));
+        for result in [None, Some(false), Some(true)] {
+            for interactive in [false, true] {
+                assert!(!needs_readback(false, result, interactive), "a queued callback cannot restart hidden capture");
+            }
+        }
+        assert!(needs_readback(true, None, false));
+        assert!(!needs_readback(true, Some(false), false));
+        assert!(needs_readback(true, Some(false), true));
     }
 
     /// 兼容渲染每次读回都会发截图命令、收到截图事件：这两步本身不能再触发重绘（vendor/egui 的修改），
