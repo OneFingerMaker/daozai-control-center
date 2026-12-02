@@ -66,13 +66,25 @@ jobs:
       - name: 验证实际安装包与免安装包
         shell: pwsh
         run: ./tests/release_package.ps1
-      - name: 记录构建来源
+      - name: 记录构建来源与更新说明
         shell: pwsh
         env:
           BUILD_COMMIT: ${{ github.sha }}
           BUILD_RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           @("commit=$env:BUILD_COMMIT", "run=$env:BUILD_RUN", 'target=x86_64-pc-windows-msvc', 'features=sdk-js,sdk-material', 'channel=testing', 'bundled_wireless_component=yes') | Set-Content dist/BUILD-INFO.txt -Encoding utf8
+          $document = Get-Content docs/RELEASE_NOTES.md -Raw -Encoding utf8
+          $start = '<!-- release-notes:start -->'
+          $end = '<!-- release-notes:end -->'
+          if ([regex]::Matches($document, [regex]::Escape($start)).Count -ne 1 -or [regex]::Matches($document, [regex]::Escape($end)).Count -ne 1) {
+            throw '发布说明必须且只能包含一对 release-notes 标记'
+          }
+          $begin = $document.IndexOf($start) + $start.Length
+          $finish = $document.IndexOf($end)
+          if ($finish -le $begin) { throw '发布说明标记顺序错误或内容为空' }
+          $notes = $document.Substring($begin, $finish - $begin).Trim()
+          if ([string]::IsNullOrWhiteSpace($notes)) { throw '本次发布说明不能为空' }
+          Set-Content dist/RELEASE-NOTES.md -Value $notes -Encoding utf8NoBOM
       - name: 保存安装包
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -82,6 +94,7 @@ jobs:
             dist/*.zip
             dist/SHA256SUMS.txt
             dist/BUILD-INFO.txt
+            dist/RELEASE-NOTES.md
           if-no-files-found: error
           retention-days: 7
   installer:
@@ -127,13 +140,20 @@ jobs:
           # PowerShell writes CRLF; strip carriage returns before Linux checksums.
           tr -d '\r' < SHA256SUMS.txt | sha256sum --check -
           tag="windows-test-${RUN_NUMBER}-${RUN_ATTEMPT}"
+          test -s RELEASE-NOTES.md
           cat > release-notes.md <<EOF
           Windows x64 测试版。安装请下载 Daozai-Setup-*.exe；免安装使用请选择 ZIP。
 
+          [功能与使用说明](https://github.com/${GH_REPO}/blob/${SOURCE_SHA}/docs/USAGE.md) · [版本记录](https://github.com/${GH_REPO}/blob/${SOURCE_SHA}/docs/RELEASE_NOTES.md)
+
+          EOF
+          cat RELEASE-NOTES.md >> release-notes.md
+          cat >> release-notes.md <<EOF
+
+          ### 安装与保留功能
+
           - 包含控制中心、亮度、音量、Wi-Fi、内存整理、截图录屏及可选性能曲线。
-          - 截图与录屏可分别选择系统工具、第三方 EXE/启动参数或自定义全局快捷键，入口在控制中心右上角“工具设置”。
-          - 控制中心“帧率”可选 30/60/120 FPS，立即生效并自动保存；兼容渲染最高尝试 60 FPS，并优化同步读回和读回区域。空闲时仍降低刷新。
-          - 内存清理内新增“系统级清理（管理员）”：系统文件缓存、待机内存及两项一起清理。点击后才请求管理员授权，取消不会执行；缓存会重新建立，可用内存未必增加。
+          - 保留岛仔原有功能与配置；本次变化以上方更新说明为准。
           - 无线电量增强组件随包内置。
           - 安装前退出正在运行的岛仔；安装沿用原岛仔安装位置与配置。
           - 测试版更新请从本仓库 Releases 下载；系统亮度、Wi-Fi 等硬件效果需在你的 Windows 电脑上确认。
@@ -143,7 +163,7 @@ jobs:
           构建记录：${RUN_URL}
           回退：从 Releases 下载上一份测试版并重新安装，卸载保留用户数据。
           EOF
-          gh release create "$tag" ./*.exe ./*.zip SHA256SUMS.txt BUILD-INFO.txt --target "$SOURCE_SHA" --title "Windows 测试版 #${RUN_NUMBER}.${RUN_ATTEMPT}" --notes-file release-notes.md --prerelease --draft
+          gh release create "$tag" ./*.exe ./*.zip SHA256SUMS.txt BUILD-INFO.txt RELEASE-NOTES.md --target "$SOURCE_SHA" --title "Windows 测试版 #${RUN_NUMBER}.${RUN_ATTEMPT}" --notes-file release-notes.md --prerelease --draft
           gh release edit "$tag" --draft=false --latest=false
           release_url="$(gh release view "$tag" --json url --jq .url)"
           printf '### Windows 测试版已发布\n\n[下载安装包](%s)\n' "$release_url" >> "$GITHUB_STEP_SUMMARY"
