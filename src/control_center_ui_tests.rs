@@ -213,7 +213,7 @@ fn control_center_memory_trims_only_explicitly_selected_process_identities() {
     click_control(&mut h, "control-list-next");
     assert!(h.app.controls.first > 0);
     h.wheel(120.0);
-    assert_eq!(h.app.page(), original);
+    assert_eq!(h.app.page(), crate::app::CONTROL_CENTER_PAGE);
     assert!(h.app.control_center_open);
     click_control(&mut h, "control-center-back");
     h.frame(vec![]);
@@ -289,8 +289,7 @@ fn control_center_frame_rate_does_not_keep_hidden_animations_at_high_frequency()
     let mut h = H::new();
     h.app.settings.pet = false;
     h.app.settings.frame_rate = crate::model::FrameRate::Fps120;
-    h.app.pomo.running = true;
-    h.app.show_page(1);
+    h.app.show_page(crate::app::MUSIC_PAGE);
     h.frame(vec![]);
     assert!(h.repaint_after <= Duration::from_secs_f64(1. / 120.));
     h.fullscreen = true;
@@ -468,25 +467,25 @@ fn control_center_system_cleanup_requires_explicit_click_and_keeps_original_navi
         .iter()
         .all(|cmd| !matches!(cmd, Cmd::Control(Action::SystemTrim(_)))));
     h.frame(vec![]);
-    for (id, selection) in [
-        ("control-system-cache", Selection::Cache),
-        ("control-system-standby", Selection::Standby),
-        ("control-system-both", Selection::Both),
-    ] {
-        h.cmds.clear();
-        click_control(&mut h, id);
-        assert!(h
-            .cmds
-            .contains(&Cmd::Control(Action::SystemTrim(selection))));
+    for duplicate in ["control-system-cache", "control-system-both"] {
+        assert!(h.ctx.read_response(eframe::egui::Id::new(("card", true, duplicate))).is_none());
     }
+    h.cmds.clear();
+    click_control(&mut h, "control-system-standby");
+    assert!(h.cmds.contains(&Cmd::Control(Action::SystemTrim(Selection::Standby))));
     h.app.controls.busy[2] = true;
     h.cmds.clear();
-    click_control(&mut h, "control-system-both");
+    click_control(&mut h, "control-system-standby");
     assert!(h.cmds.is_empty());
     click_control(&mut h, "control-center-back");
     assert_eq!(h.app.controls.view, View::Memory);
-    assert_eq!(h.app.page(), original);
+    assert_eq!(h.app.page(), crate::app::CONTROL_CENTER_PAGE);
     assert!(h.app.control_center_open);
+    click_control(&mut h, "control-center-back");
+    assert_eq!(h.app.controls.view, View::Home);
+    click_control(&mut h, "control-center-back");
+    assert_eq!(h.app.page(), original);
+    assert!(!h.app.control_center_open);
 }
 
 #[test]
@@ -707,9 +706,7 @@ fn control_center_new_controls_fit_all_docks_and_render_device_previews() {
                     "control-memory-system",
                 ],
                 View::SystemMemory => &[
-                    "control-system-cache",
                     "control-system-standby",
-                    "control-system-both",
                     "control-system-refresh",
                 ],
                 View::CaptureTools => &["capture-save"],
@@ -927,7 +924,7 @@ fn control_center_preserves_original_pages_and_returns_to_them() {
     h.app.show_control_center();
     h.hover(H::local(150.0, 60.0), 1.0);
     assert!(h.app.control_center_open);
-    assert_eq!(h.app.page(), crate::app::WEATHER_PAGE);
+    assert_eq!(h.app.page(), crate::app::CONTROL_CENTER_PAGE);
     assert_eq!(h.app.settings.page_order, order);
     assert_eq!(h.app.settings.visible_pages, enabled);
     h.click(H::local(21.0, 18.0));
@@ -937,6 +934,7 @@ fn control_center_preserves_original_pages_and_returns_to_them() {
     // 唯一启用的原页面仍可进入控制中心，也可通过导航回到原页面。
     h.app.settings.visible_pages.fill(false);
     h.app.settings.visible_pages[crate::app::WEATHER_PAGE] = true;
+    h.app.settings.visible_pages[crate::app::CONTROL_CENTER_PAGE] = true;
     h.hover(H::local(150.0, 60.0), 0.7);
     let shortcut = h
         .ctx
@@ -950,6 +948,8 @@ fn control_center_preserves_original_pages_and_returns_to_them() {
         .center();
     h.click(shortcut);
     assert!(h.app.control_center_open);
+    assert_eq!(h.app.page(), crate::app::CONTROL_CENTER_PAGE);
+    assert_eq!(h.app.controls.view, View::Workbench);
     h.app.go(crate::app::WEATHER_PAGE, 1.0);
     assert!(!h.app.control_center_open);
 }
@@ -1213,7 +1213,8 @@ fn control_center_suspends_the_covered_plugins_keyboard_session() {
         h.frame(vec![]);
     }
     assert!(h.app.control_center_open);
-    assert_eq!(h.app.page(), plugin_page);
+    assert_eq!(h.app.page(), crate::app::CONTROL_CENTER_PAGE);
+    assert_ne!(h.app.page(), plugin_page);
     assert!(
         h.app.plugins.status_pages().any(|(plugin, _)| plugin == id),
         "覆盖面板不能卸载或停用原插件"

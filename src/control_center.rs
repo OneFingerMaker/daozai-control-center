@@ -1,4 +1,4 @@
-//! 控制中心复用现有面板与导航，不改变原页面编号、排序或插件身份。
+//! 工作台与控制中心共用一个可排序页面，系统工具各自保留原有入口。
 use crate::system_controls::{self as sys, Action, View};
 use crate::{
     app::{App, Cmd, Env},
@@ -11,11 +11,25 @@ use eframe::egui::{self, Color32};
 pub(crate) const HEIGHT: f32 = 350.0;
 const TRACK_X: f32 = 87.0;
 const TRACK_W: f32 = 239.0;
+pub(crate) const WORKBENCH_VOLUME_OFFSET: f32 = 172.0;
 
 pub(crate) fn owns_scroll(view: View, p: egui::Pos2) -> bool {
-    view != View::Home
-        || egui::Rect::from_min_max(egui::pos2(87.0, 65.0), egui::pos2(326.0, 93.0)).contains(p)
-        || egui::Rect::from_min_max(egui::pos2(43.0, 170.0), egui::pos2(376.0, 231.0)).contains(p)
+    let volume_track = |offset_y| {
+        egui::Rect::from_min_size(
+            egui::pos2(TRACK_X, 65.0 + offset_y),
+            egui::vec2(TRACK_W, 28.0),
+        )
+        .contains(p)
+    };
+    match view {
+        View::Home => {
+            volume_track(0.0)
+                || egui::Rect::from_min_max(egui::pos2(43.0, 170.0), egui::pos2(376.0, 231.0))
+                    .contains(p)
+        }
+        View::Workbench => volume_track(WORKBENCH_VOLUME_OFFSET),
+        _ => true,
+    }
 }
 pub(crate) fn button(
     c: &Card,
@@ -525,6 +539,18 @@ impl App {
             View::Images => crate::tr!("图片与任务", "Images & tasks"),
         };
         c.text(38.0, 25.0, title, 18.0, W::Bold, theme::WHITE, H::Left);
+        if matches!(view, View::Workbench | View::Home) {
+            if let Some(header) = c.edge_control(380.0, 4.0, 28.0, 28.0) {
+                let settings = header
+                    .hit(380.0, 4.0, 28.0, 28.0, "page-settings")
+                    .on_hover_text(crate::tr!("控制中心设置", "Control Center Settings"));
+                paint::gear(&header.scaled(394.0, 18.0, 0.8), 394.0, 18.0, theme::GRAY);
+                if header.live && settings.clicked() {
+                    self.settings_tab = crate::extras::SETTINGS_TAB_CONTROL_CENTER;
+                    self.open_settings();
+                }
+            }
+        }
         let back = c
             .hit(9.0, 6.0, 26.0, 25.0, "control-center-back")
             .on_hover_text(if view == View::Images && self.image_tools.return_view == View::AiAssistant {
@@ -540,6 +566,10 @@ impl App {
             } else { crate::tr!("返回控制中心", "Back to Control Center") });
         paint::chevron(c, 21.0, 18.0, -1.0, 0.0, 0.0);
         if c.live && back.clicked() {
+            if view == View::Workbench || (view == View::Home && !self.workbench_return) {
+                self.leave_control_center();
+                return;
+            }
             self.controls.show(if view == View::Images {
                 self.image_tools.return_view
             } else if self.workbench_return && matches!(view, View::Home | View::AiAssistant) {
@@ -549,10 +579,6 @@ impl App {
             } else {
                 View::Home
             });
-            if view == View::Workbench || (view == View::Home && !self.workbench_return) {
-                self.control_center_open = false;
-                self.workbench_return = false;
-            }
             return;
         }
         if view != View::Home {
@@ -1558,33 +1584,20 @@ impl App {
             ),
             theme::GRAY,
         );
-        for (y, selection, label, id) in [
-            (
-                70.0,
-                Selection::Cache,
-                crate::tr!("清理系统文件缓存", "Trim system file cache"),
-                "control-system-cache",
-            ),
-            (
-                105.0,
-                Selection::Standby,
-                crate::tr!("清理待机内存", "Purge standby memory"),
-                "control-system-standby",
-            ),
-            (
-                140.0,
-                Selection::Both,
-                crate::tr!("清理以上两项", "Clean both"),
-                "control-system-both",
-            ),
-        ] {
-            if button(c, 43.0, y, 333.0, label, id, !s.busy[2]) {
-                cmds.push(Cmd::Control(Action::SystemTrim(selection)));
-            }
+        if button(
+            c,
+            43.0,
+            70.0,
+            333.0,
+            crate::tr!("清理全部待机页", "Purge all standby pages"),
+            "control-system-standby",
+            !s.busy[2],
+        ) {
+            cmds.push(Cmd::Control(Action::SystemTrim(Selection::Standby)));
         }
         line(
             c,
-            188.0,
+            119.0,
             crate::tr!(
                 "点击后请求管理员授权，仅执行本次清理",
                 "Click to approve a one-time administrator operation"
@@ -1593,7 +1606,16 @@ impl App {
         );
         line(
             c,
-            205.0,
+            140.0,
+            crate::tr!(
+                "待机内存已计入可用内存，清理后未必增加",
+                "Standby is already available; the value may not rise"
+            ),
+            theme::GRAY,
+        );
+        line(
+            c,
+            161.0,
             crate::tr!(
                 "缓存会重新建立，随后打开应用可能稍慢",
                 "Caches rebuild; the next app access may be slower"
@@ -1602,10 +1624,10 @@ impl App {
         );
         line(
             c,
-            222.0,
+            192.0,
             crate::tr!(
-                "待机内存已计入可用内存，清理后未必增加",
-                "Standby is already available; the value may not rise"
+                "清理文件缓存或低优先级待机页，请返回「系统优化」",
+                "For file cache or low-priority standby, return to System optimization"
             ),
             theme::GRAY,
         );
@@ -1618,6 +1640,9 @@ impl App {
                 (251.0, crate::tr!("系统缓存", "File cache"), report.cache),
                 (269.0, crate::tr!("待机内存", "Standby"), report.standby),
             ] {
+                if outcome == Outcome::Skipped {
+                    continue;
+                }
                 line(
                     c,
                     y,

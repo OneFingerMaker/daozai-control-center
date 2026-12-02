@@ -313,7 +313,7 @@ function refresh() {
 
 #[test]
 fn plugin_page_order_drag_persists_across_restart_and_visibility() {
-    use crate::app::{FOCUS_PAGE, MUSIC_PAGE, PAGE_NAMES};
+    use crate::app::{SHELF_PAGE, MUSIC_PAGE, PAGE_NAMES};
 
     let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let mut h = H::new();
@@ -358,17 +358,17 @@ fn plugin_page_order_drag_persists_across_restart_and_visibility() {
     let assert_sidebar_sorted = |output: &egui::FullOutput| {
         let music = sidebar_y(output, "音乐").expect("左栏应显示音乐");
         let plugin = sidebar_y(output, name).expect("左栏应显示已启用的插件");
-        let focus = sidebar_y(output, "专注与健康").expect("左栏应显示专注与健康");
+        let focus = sidebar_y(output, "待办与置物").expect("左栏应显示待办与置物");
         assert!(music < plugin && plugin < focus, "左栏应与页面管理使用同一顺序");
     };
     let original = render_settings(&mut h, size, vec![]);
     let music = position(&original, "播放控制与同步歌词");
-    let focus = position(&original, "番茄钟与休息计时");
+    let focus = position(&original, "临时收纳文件位置");
     let plugin = position(&original, name);
     assert!(focus.y < plugin.y, "新插件默认排在内置页之后");
     assert!(sidebar_y(&original, "无线设备").unwrap() < sidebar_y(&original, name).unwrap(),
         "新插件的设置入口默认排在内置功能之后");
-    let from = egui::pos2(music.x - 18.0, plugin.y + 6.0);
+    let from = egui::pos2(music.x - 46.0, plugin.y + 6.0);
     render_settings(&mut h, size, vec![egui::Event::PointerMoved(from), button(from, true)]);
     render_settings(&mut h, size, vec![egui::Event::PointerMoved(from - egui::vec2(0.0, 10.0))]);
     render_settings(&mut h, size, vec![egui::Event::PointerMoved(focus)]);
@@ -378,7 +378,7 @@ fn plugin_page_order_drag_persists_across_restart_and_visibility() {
     let sorted = render_settings(&mut h, size, vec![]);
     let plugin = position(&sorted, name);
     assert!(position(&sorted, "播放控制与同步歌词").y < plugin.y);
-    assert!(plugin.y < position(&sorted, "番茄钟与休息计时").y);
+    assert!(plugin.y < position(&sorted, "临时收纳文件位置").y);
     assert_sidebar_sorted(&sorted);
 
     h.app = App::new(&h.ctx, Options { fetch_lyrics: false, pet_idle: 1e9 });
@@ -390,9 +390,9 @@ fn plugin_page_order_drag_persists_across_restart_and_visibility() {
     assert_eq!(h.app.page(), PAGE_NAMES.len(), "重启后仍先切到插件页");
     h.hover(cursor, 0.75);
     h.click(next);
-    assert_eq!(h.app.page(), FOCUS_PAGE);
+    assert_eq!(h.app.page(), SHELF_PAGE);
 
-    for (enabled, expected) in [(false, FOCUS_PAGE), (true, PAGE_NAMES.len())] {
+    for (enabled, expected) in [(false, SHELF_PAGE), (true, PAGE_NAMES.len())] {
         h.app.plugins.set_status_page_enabled(id, enabled).unwrap();
         h.app.show_page(MUSIC_PAGE);
         h.hover(cursor, 0.75);
@@ -803,6 +803,17 @@ fn plugin_status_pages_render_from_authorized_data_and_keep_the_native_carousel(
         .plugins
         .status_page(companion)
         .is_some_and(|(_, _, health)| health == StatusHealth::Ready));
+
+    let workbench = crate::app::CONTROL_CENTER_PAGE;
+    h.app.set_page_visible(workbench, true);
+    let index = h.app.settings.page_order.iter().position(|&page| page == workbench).unwrap();
+    h.app.settings.page_order.swap(0, index);
+    h.app.show_status_page(companion);
+    h.app.plugins.set_status_page_enabled(companion, false).unwrap();
+    h.frame(vec![]);
+    assert_eq!(h.app.page(), workbench);
+    assert!(h.app.control_center_open);
+    assert_eq!(h.app.controls.view, crate::system_controls::View::Workbench);
 }
 
 #[test]
@@ -932,7 +943,7 @@ fn plugin_keyboard_can_route_only_after_explicit_activation_and_stops_on_escape(
     h.app.plugins.install(&std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("spike/examples/keyboard-pages/plugin.json")).unwrap();
     h.app.plugins.enable(id, true).unwrap();
-    h.app.set_page_visible(crate::app::FOCUS_PAGE, true);
+    h.app.set_page_visible(crate::app::TODO_PAGE, true);
     h.app.set_page_visible(crate::app::CALENDAR_PAGE, true);
     h.app.show_status_page(id);
     let shortcut = H::local(325.0, 18.0);
@@ -956,11 +967,11 @@ fn plugin_keyboard_can_route_only_after_explicit_activation_and_stops_on_escape(
         std::thread::sleep(Duration::from_millis(8));
         h.frame(vec![]);
     }
-    assert_eq!(h.app.page(), crate::app::FOCUS_PAGE);
+    assert_eq!(h.app.page(), crate::app::TODO_PAGE);
     h.frame(vec![key(egui::Key::Escape)]);
     h.frame(vec![key(egui::Key::Num3)]);
     for _ in 0..12 { h.frame(vec![]); }
-    assert_eq!(h.app.page(), crate::app::FOCUS_PAGE);
+    assert_eq!(h.app.page(), crate::app::TODO_PAGE);
 }
 
 #[test]

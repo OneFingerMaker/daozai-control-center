@@ -263,7 +263,7 @@ impl State {
         }
     }
 
-    fn stop(&mut self) {
+    pub(crate) fn stop(&mut self) {
         if let Some(capture) = &self.capture {
             capture.cancel.store(true, Ordering::Release);
         }

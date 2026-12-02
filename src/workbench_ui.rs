@@ -1,6 +1,6 @@
 //! 工作台只聚合现有操作；页面身份和各模块的启用状态仍由原导航维护。
 use crate::{
-    app::{App, Cmd, Env, CALENDAR_PAGE, FOCUS_PAGE, SHELF_PAGE},
+    app::{App, Cmd, Env, CALENDAR_PAGE, SHELF_PAGE, TODO_PAGE},
     image_task_ui::CopyState,
     image_tasks::TaskStatus,
     paint::{self, Card, H},
@@ -297,7 +297,7 @@ impl App {
             return;
         }
 
-        self.draw_control_volume(c, env, cmds, 172.0);
+        self.draw_control_volume(c, env, cmds, crate::control_center::WORKBENCH_VOLUME_OFFSET);
 
         c.text(
             43.0,
@@ -316,9 +316,9 @@ impl App {
                 "workbench-developer",
             ),
             (
-                Some(FOCUS_PAGE),
-                crate::tr!("专注", "Focus"),
-                "workbench-focus",
+                Some(TODO_PAGE),
+                crate::tr!("待办", "Tasks"),
+                "workbench-todo",
             ),
             (
                 Some(SHELF_PAGE),

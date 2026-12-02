@@ -1,6 +1,6 @@
 use super::{ENV_LOCK, H};
 use crate::{
-    app::{Cmd, CALENDAR_PAGE, FOCUS_PAGE, QUOTA_PAGE, SHELF_PAGE, WEATHER_PAGE},
+    app::{Cmd, CALENDAR_PAGE, CONTROL_CENTER_PAGE, QUOTA_PAGE, SHELF_PAGE, TODO_PAGE, WEATHER_PAGE},
     image_task_ui::{Row, Tab},
     image_tasks::{OutputFormat, OutputImage, Redaction, TaskResult, TaskStatus},
     model::{Dock, Skin},
@@ -60,6 +60,38 @@ fn open_workbench(h: &mut H) {
 }
 
 #[test]
+fn workbench_follows_page_order_and_keeps_the_active_shortcut_selected() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let mut h = H::new();
+    h.app.settings.visible_pages.fill(false);
+    h.app.settings.visible_pages[WEATHER_PAGE] = true;
+    h.app.settings.visible_pages[CONTROL_CENTER_PAGE] = true;
+    h.app.settings.visible_pages[SHELF_PAGE] = true;
+    h.app.settings.page_order.swap(SHELF_PAGE, CONTROL_CENTER_PAGE);
+    h.app.show_page(WEATHER_PAGE);
+    let navigation_point = H::local(200.0, 60.0);
+    h.hover(navigation_point, 0.8);
+
+    h.wheel(120.0);
+    assert_eq!(h.app.page(), CONTROL_CENTER_PAGE);
+    assert_eq!(h.app.controls.view, View::Workbench);
+    h.hover(navigation_point, 0.8);
+    click_control(&mut h, "control-center-shortcut");
+    assert_eq!(h.app.page(), CONTROL_CENTER_PAGE);
+    assert_eq!(h.app.controls.view, View::Workbench);
+    click_control(&mut h, "control-center-back");
+    assert_eq!(h.app.page(), WEATHER_PAGE);
+    assert!(!h.app.control_center_open);
+
+    h.hover(navigation_point, 0.8);
+    h.wheel(120.0);
+    h.hover(navigation_point, 0.8);
+    h.wheel(120.0);
+    assert_eq!(h.app.page(), SHELF_PAGE);
+    assert!(!h.app.control_center_open);
+}
+
+#[test]
 fn workbench_image_and_task_routes_return_without_changing_original_navigation() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let mut h = H::new();
@@ -80,7 +112,7 @@ fn workbench_image_and_task_routes_return_without_changing_original_navigation()
         click_control(&mut h, entry);
         assert_eq!(h.app.controls.view, View::Images);
         assert!(h.app.image_tools.tab == expected_tab);
-        assert_eq!(h.app.page(), WEATHER_PAGE);
+        assert_eq!(h.app.page(), CONTROL_CENTER_PAGE);
         click_control(&mut h, "control-center-back");
         assert!(h.app.control_center_open);
         assert_eq!(h.app.controls.view, View::Workbench);
@@ -179,7 +211,7 @@ fn workbench_ai_ready_badge_routes_to_assistant_on_every_dock_without_starting()
             super::frame_control_draw(&mut h, Some(point), vec![]);
         }
         test_support::assert_waiting_for_start(&h.app.ai_tools);
-        assert_eq!(h.app.page(), WEATHER_PAGE);
+        assert_eq!(h.app.page(), CONTROL_CENTER_PAGE);
         assert_eq!(h.app.settings.page_order, page_order);
         assert_eq!(h.app.settings.visible_pages, visible_pages);
         assert_eq!(h.app.settings.resident_order, resident_order);
@@ -319,7 +351,7 @@ fn workbench_volume_uses_system_audio_without_leaving_the_workbench() {
     assert!(h.cmds.contains(&Cmd::SetVolume(84)));
     assert_eq!(h.app.volume_ui, Some((84, false)));
     assert_eq!(h.app.controls.view, View::Workbench);
-    assert_eq!(h.app.page(), WEATHER_PAGE);
+    assert_eq!(h.app.page(), CONTROL_CENTER_PAGE);
     assert!(h.app.control_center_open);
     assert!(!h
         .cmds
@@ -352,7 +384,7 @@ fn workbench_shortcuts_respect_module_switches_and_return_source() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     for (id, target) in [
         ("workbench-developer", QUOTA_PAGE),
-        ("workbench-focus", FOCUS_PAGE),
+        ("workbench-todo", TODO_PAGE),
         ("workbench-shelf", SHELF_PAGE),
         ("workbench-calendar", CALENDAR_PAGE),
     ] {
@@ -370,7 +402,7 @@ fn workbench_shortcuts_respect_module_switches_and_return_source() {
                 assert!(!h.app.control_center_open);
                 assert!(!h.app.workbench_return);
             } else {
-                assert_eq!(h.app.page(), WEATHER_PAGE, "disabled shortcut {id}");
+                assert_eq!(h.app.page(), CONTROL_CENTER_PAGE, "disabled shortcut {id}");
                 assert!(h.app.control_center_open);
                 assert_eq!(h.app.controls.view, View::Workbench);
                 assert!(h.app.settings_open, "disabled shortcut {id} opens settings");
@@ -554,7 +586,7 @@ fn workbench_primary_controls_remain_visible_in_light_and_dark_skins_on_all_dock
                 "workbench-system-controls",
                 "workbench-tasks",
                 "workbench-developer",
-                "workbench-focus",
+                "workbench-todo",
                 "workbench-shelf",
                 "workbench-calendar",
             ] {
