@@ -1655,6 +1655,10 @@ mod open_path_tests {
 }
 
 fn main() -> std::process::ExitCode {
+    // 管理员内存清理只运行固定的一次性动作，不读取设置、插件或启动第二个岛仔。
+    if let Some(code) = daozai::system_controls::admin_memory::command(std::env::args_os().skip(1)) {
+        std::process::exit(code as i32);
+    }
     #[cfg(all(windows, feature = "sdk-js"))]
     if std::env::args_os().nth(1).is_some_and(|arg| arg == "--codex-task-hook") {
         daozai::sdk_spike::codex_tasks::run_hook();

@@ -19,6 +19,7 @@ try {
     $program = Join-Path $installed 'daozai.exe'
     if ((Get-FileHash -LiteralPath $program).Hash -ne (Get-FileHash -LiteralPath $portable[0].FullName).Hash) { throw 'Installed executable differs from portable package' }
     & (Join-Path $project 'tests/diagnostics_archive.ps1') -Executable $program
+    & (Join-Path $project 'tests/admin_memory.ps1') -Executable $program
     $process = Start-Process -FilePath (Join-Path $installed 'Uninstall.exe') -ArgumentList @('/S', "_?=$installed") -PassThru
     if (!$process.WaitForExit(30000) -or $process.ExitCode -ne 0) { throw 'Uninstaller failed or timed out' }
     if (Test-Path -LiteralPath $program) { throw 'Uninstaller left the installed executable' }
