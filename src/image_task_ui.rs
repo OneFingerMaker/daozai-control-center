@@ -919,6 +919,7 @@ impl App {
         let return_view = if self.control_center_open {
             match self.controls.view {
                 View::Workbench => View::Workbench,
+                View::AiAssistant => View::AiAssistant,
                 View::Images => self.image_tools.return_view,
                 _ => View::Home,
             }
@@ -1056,7 +1057,7 @@ impl App {
     }
 
     pub(crate) fn draw_image_task_badge(&mut self, c: &Card, x: f32, y: f32, vertical: bool) {
-        let Some(label) = self.image_tools.badge() else {
+        let Some(label) = self.background_task_badge() else {
             return;
         };
         c.text(
@@ -1073,7 +1074,7 @@ impl App {
             theme::CYAN,
             H::Center,
         );
-        if let Some(progress) = self.image_tools.phase_progress() {
+        if let Some(progress) = self.image_tools.phase_progress().filter(|_| self.ai_tools.badge().is_none()) {
             let width = if vertical { 28.0 } else { 44.0 };
             c.fill(x - width / 2.0, y + 9.0, width, 2.0, 1.0, theme::DIM);
             c.fill(
@@ -1098,7 +1099,8 @@ impl App {
         ))
         .clicked()
         {
-            self.show_image_tasks();
+            if self.ai_tools.badge().is_some() { self.show_ai_assistant(); }
+            else { self.show_image_tasks(); }
         }
     }
 

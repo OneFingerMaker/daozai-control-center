@@ -513,6 +513,7 @@ impl App {
         let view = self.controls.view;
         let title = match view {
             View::Workbench => crate::tr!("工作台", "Workbench"),
+            View::AiAssistant => crate::tr!("AI 操作助手", "AI Assistant"),
             View::Home => crate::tr!("控制中心", "Control Center"),
             View::Displays => crate::tr!("屏幕亮度", "Display brightness"),
             View::Wifi => "Wi-Fi",
@@ -526,9 +527,11 @@ impl App {
         c.text(38.0, 25.0, title, 18.0, W::Bold, theme::WHITE, H::Left);
         let back = c
             .hit(9.0, 6.0, 26.0, 25.0, "control-center-back")
-            .on_hover_text(if view == View::Images && self.image_tools.return_view == View::Home {
+            .on_hover_text(if view == View::Images && self.image_tools.return_view == View::AiAssistant {
+                crate::tr!("返回 AI 助手", "Back to AI Assistant")
+            } else if view == View::Images && self.image_tools.return_view == View::Home {
                 crate::tr!("返回控制中心", "Back to Control Center")
-            } else if view == View::Images || view == View::Home && self.workbench_return {
+            } else if matches!(view, View::Images | View::AiAssistant) || view == View::Home && self.workbench_return {
                 crate::tr!("返回工作台", "Back to Workbench")
             } else if view == View::Home || view == View::Workbench {
                 crate::tr!("返回原页面", "Back to previous page")
@@ -539,7 +542,7 @@ impl App {
         if c.live && back.clicked() {
             self.controls.show(if view == View::Images {
                 self.image_tools.return_view
-            } else if self.workbench_return && view == View::Home {
+            } else if self.workbench_return && matches!(view, View::Home | View::AiAssistant) {
                 View::Workbench
             } else if view == View::SystemMemory {
                 View::Memory
@@ -555,6 +558,7 @@ impl App {
         if view != View::Home {
             match view {
                 View::Workbench => self.draw_workbench(c, env, cmds),
+                View::AiAssistant => self.draw_ai_assistant(c, cmds),
                 View::Displays => self.control_displays(c, cmds),
                 View::Wifi => self.control_wifi(c, cmds),
                 View::Memory => self.control_memory(c, cmds),
