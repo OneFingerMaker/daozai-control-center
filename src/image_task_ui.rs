@@ -102,6 +102,25 @@ pub(crate) struct Row {
     pub cancel_requested: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CopyState {
+    Copying,
+    Copied,
+    Failed,
+}
+
+struct CopyFeedback {
+    path: PathBuf,
+    message: String,
+    state: CopyState,
+}
+
+#[derive(Clone)]
+enum Detail {
+    Task(TaskId),
+    Feedback(String),
+}
+
 enum DiscardAction {
     Close,
     Load(PathBuf),
@@ -110,6 +129,7 @@ enum DiscardAction {
 pub(crate) struct State {
     engine: Option<ImageTasks>,
     loading: Option<TaskId>,
+    loading_path: Option<PathBuf>,
     pub source: Option<Arc<LoadedImage>>,
     source_texture: Option<TextureHandle>,
     mask_texture: Option<TextureHandle>,
@@ -133,10 +153,12 @@ pub(crate) struct State {
     result_texture: Option<TextureHandle>,
     copy_rx: Option<mpsc::Receiver<Result<(), String>>>,
     copy_path: Option<PathBuf>,
-    copy_feedback: Vec<(PathBuf, String)>,
+    copy_feedback: Vec<CopyFeedback>,
     pub message: Option<String>,
     first: usize,
     filter: JobFilter,
+    detail: Option<Detail>,
+    detail_scroll: f32,
 }
 
 impl Default for State {
@@ -144,6 +166,7 @@ impl Default for State {
         Self {
             engine: None,
             loading: None,
+            loading_path: None,
             source: None,
             source_texture: None,
             mask_texture: None,
@@ -171,6 +194,8 @@ impl Default for State {
             message: None,
             first: 0,
             filter: JobFilter::All,
+            detail: None,
+            detail_scroll: 0.0,
         }
     }
 }
@@ -213,6 +238,138 @@ fn note(c: &Card, y: f32, text: &str, color: Color32) {
     c.hit(43.0, y - 12.0, 333.0, 16.0, ("image-note", y.to_bits()))
         .on_hover_text(text);
 }
+fn load_error(path: &Path, error: &str) -> String {
+    let name = filename(path);
+    crate::tr!("读取失败：{name} · {error}", "Could not load {name}: {error}";)
+}
+
+fn job_presentation(row: &Row) -> (String, Color32, &'static str) {
+    match &row.status {
+        TaskStatus::Queued => (
+            crate::tr!("排队中", "Queued").to_owned(),
+            theme::GRAY,
+            crate::tr!("取消", "Cancel"),
+        ),
+        TaskStatus::Running { stage, progress } => {
+            let label = if row.cancel_requested {
+                crate::tr!(
+                    "取消中，等待当前阶段结束",
+                    "Cancelling after the current stage"
+                )
+                .into()
+            } else if let Some(progress) = progress {
+                format!(
+                    "{} · {:.0}%",
+                    stage.label(),
+                    progress.clamp(0.0, 1.0) * 100.0
+                )
+            } else {
+                format!("{}…", stage.label())
+            };
+            (label, theme::CYAN, crate::tr!("取消", "Cancel"))
+        }
+        TaskStatus::Success(TaskResult::Processed(output)) => (
+            format!(
+                "{} · {} · {} × {}",
+                crate::tr!("完成", "Done"),
+                bytes(output.size),
+                output.width,
+                output.height
+            ),
+            theme::CYAN,
+            crate::tr!("查看", "View"),
+        ),
+        TaskStatus::Failed(error) => (error.clone(), theme::RED, crate::tr!("重试", "Retry")),
+        TaskStatus::Cancelled => (
+            crate::tr!("已取消", "Cancelled").into(),
+            theme::GRAY,
+            crate::tr!("重试", "Retry"),
+        ),
+        _ => (
+            crate::tr!("已读取", "Loaded").into(),
+            theme::GRAY,
+            crate::tr!("查看", "View"),
+        ),
+    }
+}
+
+/// One clipped reading area serves task details and feedback without changing the view.
+fn detail_text(c: &Card, text: &str, scroll: &mut f32, keyboard_active: bool) {
+    let area = c.rect(43.0, 80.0, 333.0, 211.0);
+    c.fill(43.0, 80.0, 333.0, 211.0, 6.0, Color32::from_white_alpha(12));
+    let response = c.hit_drag(43.0, 80.0, 333.0, 211.0, "image-detail-scroll");
+    if c.live && (response.clicked() || response.dragged()) {
+        response.request_focus();
+    }
+    let galley = c.painter.layout(
+        crate::rtl_text::display(text).into_owned(),
+        c.font(11.0, W::Regular),
+        theme::WHITE,
+        311.0 * c.s,
+    );
+    let maximum = (galley.size().y / c.s - 195.0).max(0.0);
+    if c.live && response.hovered() {
+        *scroll -= c.ui.input(|input| input.raw_scroll_delta.y) / c.s;
+    }
+    if c.live && response.dragged() {
+        *scroll -= response.drag_delta().y / c.s;
+    }
+    if c.live && keyboard_active && c.ui.input(|input| input.focused) {
+        let mut handled = false;
+        c.ui.input_mut(|input| {
+            for (key, delta) in [
+                (egui::Key::ArrowDown, 24.0),
+                (egui::Key::ArrowUp, -24.0),
+                (egui::Key::PageDown, 175.0),
+                (egui::Key::PageUp, -175.0),
+            ] {
+                if input.consume_key(egui::Modifiers::NONE, key) {
+                    *scroll += delta;
+                    handled = true;
+                }
+            }
+            if input.consume_key(egui::Modifiers::NONE, egui::Key::Home) {
+                *scroll = 0.0;
+                handled = true;
+            }
+            if input.consume_key(egui::Modifiers::NONE, egui::Key::End) {
+                *scroll = maximum;
+                handled = true;
+            }
+        });
+        if handled {
+            response.request_focus();
+        }
+    }
+    if c.live && response.has_focus() {
+        c.ui.ctx().memory_mut(|memory| {
+            memory.set_focus_lock_filter(
+                response.id,
+                egui::EventFilter {
+                    vertical_arrows: true,
+                    ..Default::default()
+                },
+            )
+        });
+    }
+    *scroll = scroll.clamp(0.0, maximum);
+    c.painter
+        .with_clip_rect(area.intersect(c.painter.clip_rect()))
+        .galley(c.pos(51.0, 88.0 - *scroll), galley, theme::WHITE);
+    if maximum > 0.0 {
+        let thumb_height = (195.0 * 195.0 / (maximum + 195.0)).max(18.0);
+        c.fill(370.0, 88.0, 3.0, 195.0, 1.5, theme::DIM.gamma_multiply(0.3));
+        c.fill(
+            370.0,
+            88.0 + (195.0 - thumb_height) * *scroll / maximum,
+            3.0,
+            thumb_height,
+            1.5,
+            theme::GRAY,
+        );
+    }
+}
+
 fn texture(ctx: &egui::Context, name: &str, pixels: &image::RgbaImage) -> TextureHandle {
     ctx.load_texture(
         name,
@@ -285,6 +442,9 @@ impl State {
         self.loading.is_some()
             || self.copy_rx.is_some()
             || self.engine.as_ref().is_some_and(ImageTasks::has_pending)
+    }
+    pub(crate) fn copy_pending(&self) -> bool {
+        self.copy_rx.is_some()
     }
     pub(crate) fn latest_output(&self) -> Option<OutputImage> {
         self.latest_result().map(|(_, output)| output)
@@ -434,6 +594,16 @@ impl State {
         self.keyboard_active = false;
         self.keyboard_focus_requested = false;
     }
+    pub(crate) fn handle_detail_escape(&mut self, ctx: &egui::Context) -> bool {
+        if self.detail.is_some()
+            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.detail = None;
+            true
+        } else {
+            false
+        }
+    }
     pub(crate) fn handle_discard_escape(&mut self, ctx: &egui::Context) -> bool {
         if self.discard.is_some()
             && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
@@ -461,6 +631,7 @@ impl State {
         if let Some(id) = self.loading.take() {
             self.engine().cancel(id);
         }
+        self.loading_path = None;
         self.source = None;
         self.source_texture = None;
         self.redactions.clear();
@@ -479,12 +650,16 @@ impl State {
         if let Some(old) = self.loading.take() {
             self.engine().cancel(old);
         }
-        let id = self.engine().submit_load(path)?;
+        let id = self
+            .engine()
+            .submit_load(path.clone())
+            .map_err(|error| load_error(&path, &error))?;
         self.keyboard_focus_requested = true;
         self.loading = Some(id);
+        self.loading_path = Some(path);
         self.tab = Tab::Editor;
         self.message = None;
-        self.reset_view();
+        self.cancel_drag();
         Ok(())
     }
     fn submit(&mut self) -> Result<(), String> {
@@ -499,7 +674,12 @@ impl State {
             jpeg_quality: self.quality,
             max_edge: MAX_EDGES[self.size_index],
         };
-        let summary = self.output_summary(&source);
+        let count = self.redactions.len();
+        let summary = format!(
+            "{} · {}",
+            self.output_summary(&source),
+            crate::tr!("打码 {count} 处", "{count} redactions";),
+        );
         let id = self.engine().submit_process(request)?;
         self.rows.push(Row {
             id,
@@ -518,7 +698,15 @@ impl State {
     }
     fn trim_rows(&mut self) {
         while self.rows.len() > MAX_ROWS {
-            let Some(index) = self.rows.iter().position(|row| row.status.is_terminal()) else {
+            let expired = self.engine.as_ref().and_then(|engine| {
+                self.rows
+                    .iter()
+                    .take(MAX_ROWS)
+                    .position(|row| engine.snapshot(row.id).is_none())
+            });
+            let Some(index) =
+                expired.or_else(|| self.rows.iter().position(|row| row.status.is_terminal()))
+            else {
                 break;
             };
             let id = self.rows.remove(index).id;
@@ -555,10 +743,87 @@ impl State {
             .into(),
         );
     }
-    fn copy_result(&mut self, path: PathBuf) {
-        if self.copy_rx.is_some() {
-            return;
+    /// Returns a newly queued retry ID; list and detail share the exact same action.
+    fn run_task_action(&mut self, id: TaskId) -> Option<TaskId> {
+        let index = self.rows.iter().position(|row| row.id == id)?;
+        match self.rows[index].status.clone() {
+            TaskStatus::Success(_) => {
+                self.select_result(index);
+                self.detail = None;
+            }
+            TaskStatus::Failed(_) | TaskStatus::Cancelled => match self.engine().retry(id) {
+                Ok(new) => {
+                    self.rows.push(Row {
+                        id: new,
+                        name: self.rows[index].name.clone(),
+                        summary: self.rows[index].summary.clone(),
+                        status: TaskStatus::Queued,
+                        seen: false,
+                        cancel_requested: false,
+                    });
+                    self.trim_rows();
+                    self.message = None;
+                    return Some(new);
+                }
+                Err(error) => self.message = Some(error),
+            },
+            _ => {
+                if self.engine().cancel(id) {
+                    self.rows[index].cancel_requested = true;
+                }
+            }
         }
+        None
+    }
+    fn feedback_footer(&mut self, c: &Card, fallback: &str, copy_path: Option<&Path>) {
+        // A new load/submit error must remain visible over older per-output copy feedback.
+        let feedback = self
+            .message
+            .clone()
+            .map(|message| (message, None))
+            .or_else(|| {
+                copy_path.and_then(|path| {
+                    self.copy_message(path)
+                        .map(|message| (message.to_owned(), Some(path)))
+                })
+            });
+        let Some((message, path)) = feedback else {
+            note(c, 336.0, fallback, theme::GRAY);
+            return;
+        };
+        c.text(
+            43.0,
+            336.0,
+            &c.fit(&message, 10.5, W::Regular, 282.0),
+            10.5,
+            W::Regular,
+            theme::GRAY,
+            H::Left,
+        );
+        let detail = c
+            .hit(333.0, 325.0, 43.0, 19.0, "image-feedback-detail")
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        c.centered_text(
+            354.5,
+            334.5,
+            crate::tr!("详情", "Details"),
+            10.5,
+            W::Semibold,
+            theme::CYAN,
+            H::Center,
+        );
+        if c.live && detail.clicked() {
+            self.detail = Some(Detail::Feedback(path.map_or(message.clone(), |path| {
+                format!("{message}\n\n{}", path.display())
+            })));
+            self.detail_scroll = 0.0;
+        }
+    }
+    fn copy_result(&mut self, path: PathBuf) -> bool {
+        if self.copy_pending() {
+            return false;
+        }
+        self.message = None;
         let (tx, rx) = mpsc::channel();
         let name = filename(&path);
         let copied_path = path.clone();
@@ -573,7 +838,9 @@ impl State {
                 self.set_copy_feedback(
                     copied_path,
                     crate::tr!("正在复制：{name}", "Copying: {name}";),
+                    CopyState::Copying,
                 );
+                true
             }
             Err(error) => {
                 self.set_copy_feedback(
@@ -582,13 +849,19 @@ impl State {
                         "复制失败：{name} · {error}，请重试",
                         "Copy failed: {name} · {error}; try again";
                     ),
+                    CopyState::Failed,
                 );
+                false
             }
         }
     }
-    fn set_copy_feedback(&mut self, path: PathBuf, message: String) {
-        self.copy_feedback.retain(|(stored, _)| *stored != path);
-        self.copy_feedback.push((path, message));
+    fn set_copy_feedback(&mut self, path: PathBuf, message: String, state: CopyState) {
+        self.copy_feedback.retain(|feedback| feedback.path != path);
+        self.copy_feedback.push(CopyFeedback {
+            path,
+            message,
+            state,
+        });
         if self.copy_feedback.len() > MAX_ROWS {
             self.copy_feedback.remove(0);
         }
@@ -596,7 +869,12 @@ impl State {
     pub(crate) fn copy_message(&self, path: &Path) -> Option<&str> {
         self.copy_feedback
             .iter()
-            .find_map(|(stored, message)| (stored == path).then_some(message.as_str()))
+            .find_map(|feedback| (feedback.path == path).then_some(feedback.message.as_str()))
+    }
+    pub(crate) fn copy_state(&self, path: &Path) -> Option<CopyState> {
+        self.copy_feedback
+            .iter()
+            .find_map(|feedback| (feedback.path == path).then_some(feedback.state))
     }
     fn poll_copy(&mut self) {
         let Some(rx) = &self.copy_rx else {
@@ -615,6 +893,11 @@ impl State {
             self.copy_rx = None;
             if let Some(path) = self.copy_path.take() {
                 let name = filename(&path);
+                let state = if outcome.is_ok() {
+                    CopyState::Copied
+                } else {
+                    CopyState::Failed
+                };
                 let message = match outcome {
                     Ok(()) => {
                         crate::tr!("已复制图片和文件：{name}", "Image and file copied: {name}";)
@@ -624,7 +907,7 @@ impl State {
                         "Copy failed: {name} · {error}; try again";
                     ),
                 };
-                self.set_copy_feedback(path, message);
+                self.set_copy_feedback(path, message, state);
             }
         }
     }
@@ -647,6 +930,7 @@ impl App {
         self.image_tools.return_view = return_view;
         self.controls.show(View::Images);
         self.image_tools.tab = Tab::Editor;
+        self.image_tools.detail = None;
     }
     pub(crate) fn show_image_tasks(&mut self) {
         self.show_image_tools();
@@ -658,6 +942,12 @@ impl App {
         }
         self.show_image_tools();
         self.image_tools.select_latest_result()
+    }
+    pub(crate) fn copy_latest_image_result(&mut self) -> bool {
+        let Some(output) = self.image_tools.latest_output() else {
+            return false;
+        };
+        self.image_tools.copy_result(output.path)
     }
     pub(crate) fn image_drop_active(&self) -> bool {
         self.control_center_open && self.controls.view == View::Images
@@ -699,27 +989,37 @@ impl App {
                         state.undo.clear();
                         state.reset_view();
                         state.loading = None;
+                        state.loading_path = None;
                         state.engine.as_ref().unwrap().forget(id);
                     }
                     TaskStatus::Failed(error) => {
-                        state.message = Some(error);
+                        state.message = Some(
+                            state
+                                .loading_path
+                                .take()
+                                .map_or(error.clone(), |path| load_error(&path, &error)),
+                        );
                         state.loading = None;
                         state.engine.as_ref().unwrap().forget(id);
                     }
                     TaskStatus::Cancelled => {
                         state.loading = None;
+                        state.loading_path = None;
                         state.engine.as_ref().unwrap().forget(id);
                     }
                     _ => {}
                 }
             } else {
                 state.loading = None;
+                let error = crate::tr!(
+                    "图片读取记录已过期，请重新导入",
+                    "Image load expired; import it again"
+                );
                 state.message = Some(
-                    crate::tr!(
-                        "图片读取记录已过期，请重新导入",
-                        "Image load expired; import it again"
-                    )
-                    .into(),
+                    state
+                        .loading_path
+                        .take()
+                        .map_or_else(|| error.to_owned(), |path| load_error(&path, error)),
                 );
             }
         }
@@ -818,7 +1118,7 @@ impl App {
                         && input
                             .pointer
                             .interact_pos()
-                            .is_some_and(|point| c.rect(43.0, 40.0, 333.0, 285.0).contains(point))
+                            .is_some_and(|point| c.rect(43.0, 40.0, 333.0, 304.0).contains(point))
                 }))
         {
             self.image_tools.keyboard_active = true;
@@ -846,6 +1146,7 @@ impl App {
             && self.task_dialog.is_none()
             && self.calendar.draft.is_none()
             && self.image_tools.discard.is_none()
+            && self.image_tools.detail.is_none()
             && self.image_tools.drag_start.is_none();
         if shortcuts_allowed {
             if self.image_tools.tab == Tab::Editor
@@ -921,6 +1222,7 @@ impl App {
                     self.image_tools.select_latest_result();
                 }
                 self.image_tools.tab = tab;
+                self.image_tools.detail = None;
             }
             if self.image_tools.tab == tab {
                 c.stroke(x, 40.0, width, 25.0, 7.0, 1.0, theme::CYAN);
@@ -937,11 +1239,110 @@ impl App {
         ) {
             cmds.push(Cmd::ChooseImage);
         }
+        if self.image_tools.detail.is_some() {
+            self.draw_image_detail(c);
+            return;
+        }
         match self.image_tools.tab {
             Tab::Editor => self.draw_image_editor(c, cmds),
             Tab::Export => self.draw_image_export(c),
             Tab::Tasks => self.draw_image_jobs(c, cmds),
             Tab::Result => self.draw_image_result(c, cmds),
+        }
+    }
+
+    fn draw_image_detail(&mut self, c: &Card) {
+        let state = &mut self.image_tools;
+        let Some(detail) = state.detail.clone() else {
+            return;
+        };
+        let (text, task_action) = match detail {
+            Detail::Task(id) => match state.rows.iter().find(|row| row.id == id) {
+                Some(row) => {
+                    let (status, _, action) = job_presentation(row);
+                    let status = if matches!(row.status, TaskStatus::Failed(_)) {
+                        format!("{}：{status}", crate::tr!("失败", "Failed"))
+                    } else {
+                        status
+                    };
+                    (
+                        format!(
+                            "#{} {}\n\n{}\n{}\n\n{}\n{}",
+                            row.id,
+                            row.name,
+                            crate::tr!("提交时的设置", "Submitted settings"),
+                            row.summary,
+                            crate::tr!("状态", "Status"),
+                            status
+                        ),
+                        Some((
+                            id,
+                            action,
+                            row.status.is_terminal() || !row.cancel_requested,
+                        )),
+                    )
+                }
+                None => (
+                    crate::tr!(
+                        "任务记录已清理，结果文件保留",
+                        "Task history was cleared; result files kept"
+                    )
+                    .to_owned(),
+                    None,
+                ),
+            },
+            Detail::Feedback(text) => (text, None),
+        };
+        c.text(
+            43.0,
+            76.0,
+            crate::tr!("完整详情", "Full details"),
+            11.0,
+            W::Semibold,
+            theme::WHITE,
+            H::Left,
+        );
+        detail_text(c, &text, &mut state.detail_scroll, state.keyboard_active);
+        let escape = c.live && state.handle_detail_escape(c.ui.ctx());
+        if button(
+            c,
+            43.0,
+            300.0,
+            162.0,
+            crate::tr!("返回", "Back"),
+            "image-detail-back",
+            true,
+        ) || escape
+        {
+            state.detail = None;
+        }
+        if let Some((id, label, enabled)) = task_action {
+            if button(
+                c,
+                214.0,
+                300.0,
+                162.0,
+                label,
+                ("image-detail-action", id),
+                enabled,
+            ) {
+                if let Some(new) = state.run_task_action(id) {
+                    state.detail = Some(Detail::Task(new));
+                    state.detail_scroll = 0.0;
+                }
+            }
+            state.feedback_footer(
+                c,
+                crate::tr!("滚动查看完整内容", "Scroll to read all details"),
+                None,
+            );
+        } else {
+            note(
+                c,
+                336.0,
+                crate::tr!("滚动查看完整内容", "Scroll to read all details"),
+                theme::GRAY,
+            );
         }
     }
 
@@ -1266,15 +1667,17 @@ impl App {
                 state.message = Some(error);
             }
         }
-        note(
-            c,
-            336.0,
-            state
-                .message
-                .as_deref()
-                .unwrap_or(&state.current_settings_label()),
-            theme::GRAY,
-        );
+        let fallback = if source.is_some() && state.loading.is_none() && state.redactions.is_empty()
+        {
+            crate::tr!(
+                "拖动框选打码，也可直接处理",
+                "Drag to redact, or process directly"
+            )
+            .to_owned()
+        } else {
+            state.current_settings_label()
+        };
+        state.feedback_footer(c, &fallback, None);
     }
 
     fn draw_image_export(&mut self, c: &Card) {
@@ -1401,14 +1804,13 @@ impl App {
                 state.message = Some(error);
             }
         }
-        note(
+        state.feedback_footer(
             c,
-            336.0,
-            state.message.as_deref().unwrap_or(crate::tr!(
+            crate::tr!(
                 "原文件保留 · 完成后显示实际文件大小",
                 "Original kept · actual file size shown after processing"
-            )),
-            theme::GRAY,
+            ),
+            None,
         );
     }
 
@@ -1447,6 +1849,7 @@ impl App {
         let last_page = visible.len().saturating_sub(1) / 4 * 4;
         state.first = state.first.min(last_page);
         let mut action = None;
+        let mut open_detail = None;
         for (offset, &index) in visible.iter().skip(state.first).take(4).enumerate() {
             let y = 104.0 + offset as f32 * 46.0;
             if c.live
@@ -1481,55 +1884,7 @@ impl App {
                 theme::GRAY,
                 H::Left,
             );
-            let (label, color, button_label) = match &row.status {
-                TaskStatus::Queued => (
-                    crate::tr!("排队中", "Queued").to_owned(),
-                    theme::GRAY,
-                    crate::tr!("取消", "Cancel"),
-                ),
-                TaskStatus::Running { stage, progress } => {
-                    let label = if row.cancel_requested {
-                        crate::tr!(
-                            "取消中，等待当前阶段结束",
-                            "Cancelling after the current stage"
-                        )
-                        .into()
-                    } else if let Some(progress) = progress {
-                        format!(
-                            "{} · {:.0}%",
-                            stage.label(),
-                            progress.clamp(0.0, 1.0) * 100.0
-                        )
-                    } else {
-                        format!("{}…", stage.label())
-                    };
-                    (label, theme::CYAN, crate::tr!("取消", "Cancel"))
-                }
-                TaskStatus::Success(TaskResult::Processed(output)) => (
-                    format!(
-                        "{} · {} · {} × {}",
-                        crate::tr!("完成", "Done"),
-                        bytes(output.size),
-                        output.width,
-                        output.height
-                    ),
-                    theme::CYAN,
-                    crate::tr!("查看", "View"),
-                ),
-                TaskStatus::Failed(error) => {
-                    (error.clone(), theme::RED, crate::tr!("重试", "Retry"))
-                }
-                TaskStatus::Cancelled => (
-                    crate::tr!("已取消", "Cancelled").into(),
-                    theme::GRAY,
-                    crate::tr!("重试", "Retry"),
-                ),
-                _ => (
-                    crate::tr!("已读取", "Loaded").into(),
-                    theme::GRAY,
-                    crate::tr!("查看", "View"),
-                ),
-            };
+            let (label, color, button_label) = job_presentation(row);
             c.text(
                 51.0,
                 y + 38.0,
@@ -1539,8 +1894,14 @@ impl App {
                 color,
                 H::Left,
             );
-            c.hit(49.0, y + 15.0, 245.0, 27.0, ("image-job-detail", row.id))
-                .on_hover_text(format!("{}\n{}", row.summary, label));
+            if c.hit(49.0, y + 15.0, 245.0, 27.0, ("image-job-detail", row.id))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(crate::tr!("点击查看完整详情", "Open full details"))
+                .clicked()
+                && c.live
+            {
+                open_detail = Some(row.id);
+            }
             if button(
                 c,
                 304.0,
@@ -1550,7 +1911,7 @@ impl App {
                 ("image-job-action", row.id),
                 row.status.is_terminal() || !row.cancel_requested,
             ) {
-                action = Some(index);
+                action = Some(row.id);
             }
         }
         if visible.is_empty() {
@@ -1590,29 +1951,14 @@ impl App {
                 cmds.push(Cmd::ChooseImage);
             }
         }
-        if let Some(index) = action {
-            let id = state.rows[index].id;
-            match &state.rows[index].status {
-                TaskStatus::Success(_) => state.select_result(index),
-                TaskStatus::Failed(_) | TaskStatus::Cancelled => match state.engine().retry(id) {
-                    Ok(new) => {
-                        state.rows.push(Row {
-                            id: new,
-                            name: state.rows[index].name.clone(),
-                            summary: state.rows[index].summary.clone(),
-                            status: TaskStatus::Queued,
-                            seen: false,
-                            cancel_requested: false,
-                        });
-                        state.trim_rows();
-                        state.filter = JobFilter::All;
-                        state.first = state.rows.len().saturating_sub(1) / 4 * 4;
-                    }
-                    Err(error) => state.message = Some(error),
-                },
-                _ => {
-                    state.engine().cancel(id);
-                }
+        if let Some(id) = open_detail {
+            state.detail = Some(Detail::Task(id));
+            state.detail_scroll = 0.0;
+        }
+        if let Some(id) = action {
+            if state.run_task_action(id).is_some() {
+                state.filter = JobFilter::All;
+                state.first = state.rows.len().saturating_sub(1) / 4 * 4;
             }
         }
         if button(
@@ -1663,14 +2009,13 @@ impl App {
             theme::GRAY,
             H::Center,
         );
-        note(
+        state.feedback_footer(
             c,
-            336.0,
-            state.message.as_deref().unwrap_or(crate::tr!(
+            crate::tr!(
                 "后台串行处理，收起或切页后继续",
                 "Runs in background when collapsed or on another page"
-            )),
-            theme::GRAY,
+            ),
+            None,
         );
     }
 
@@ -1719,14 +2064,13 @@ impl App {
             ) {
                 cmds.push(Cmd::ChooseImage);
             }
-            note(
+            state.feedback_footer(
                 c,
-                336.0,
-                state.message.as_deref().unwrap_or(crate::tr!(
+                crate::tr!(
                     "先导入图片，选择预设后开始处理",
                     "Import an image, choose a preset, then process"
-                )),
-                theme::GRAY,
+                ),
+                None,
             );
             return;
         };
@@ -1836,17 +2180,13 @@ impl App {
         if c.live && drag.drag_started() {
             cmds.push(Cmd::DragFile(output.path.clone()));
         }
-        note(
+        state.feedback_footer(
             c,
-            336.0,
-            state
-                .copy_message(&output.path)
-                .or(state.message.as_deref())
-                .unwrap_or(crate::tr!(
-                    "这是实际编码结果预览，原文件保留",
-                    "Preview of the encoded result; original file kept"
-                )),
-            theme::GRAY,
+            crate::tr!(
+                "这是实际编码结果预览，原文件保留",
+                "Preview of the encoded result; original file kept"
+            ),
+            Some(&output.path),
         );
     }
 }
@@ -2037,6 +2377,12 @@ mod tests {
             frame(&mut app, vec![]);
             click(&mut app, "image-result-copy");
             assert_eq!(app.image_tools.copy_path.as_deref(), Some(first.as_path()));
+            assert_eq!(app.image_tools.copy_state(&first), Some(CopyState::Copying));
+            assert!(app.image_tools.copy_pending());
+            assert!(
+                !app.copy_latest_image_result(),
+                "one copy worker must not be replaced by another output"
+            );
             // Keep production's asynchronous channel path; only replace its native result.
             let (tx, rx) = mpsc::channel();
             app.image_tools.copy_rx = Some(rx);
@@ -2046,6 +2392,15 @@ mod tests {
             click(&mut app, "image-tab-result");
             click(&mut app, "image-tab-result");
             let expected = app.image_tools.copy_message(&first).unwrap().to_owned();
+            assert_eq!(
+                app.image_tools.copy_state(&first),
+                Some(if outcome.is_ok() {
+                    CopyState::Copied
+                } else {
+                    CopyState::Failed
+                })
+            );
+            assert!(!app.image_tools.copy_pending());
             assert_eq!(
                 expected.contains("injected clipboard failure"),
                 outcome.is_err()
@@ -2062,6 +2417,13 @@ mod tests {
             };
             assert!(shown.shapes.iter().any(|shape| matches!(&shape.shape,
                 egui::Shape::Text(text) if text.galley.text().starts_with(prefix) && text.galley.text().contains("same.png"))));
+            click(&mut app, "image-feedback-detail");
+            let shown = frame(&mut app, vec![]);
+            assert!(shown.shapes.iter().any(|shape| matches!(&shape.shape,
+                egui::Shape::Text(text) if text.galley.text().contains(first.to_str().unwrap())
+                    && text.galley.text().contains(&expected))));
+            click(&mut app, "image-detail-back");
+            frame(&mut app, vec![]);
             click(&mut app, "image-tab-tasks");
             let point = ctx
                 .read_response(egui::Id::new(("card", true, ("image-job-action", 2u64))))
@@ -2086,6 +2448,18 @@ mod tests {
                 egui::Shape::Text(text) if text.galley.text().starts_with(crate::tr!("已复制", "Image and file copied"))
                     || text.galley.text().contains("injected clipboard failure"))));
         }
+        app.image_tools.select_result(0);
+        app.image_tools.tab = Tab::Tasks;
+        app.image_tools.message = Some("an older general error".into());
+        assert!(app.copy_latest_image_result());
+        assert_eq!(app.image_tools.copy_path.as_deref(), Some(second.as_path()));
+        assert!(app.image_tools.tab == Tab::Tasks);
+        assert_eq!(app.image_tools.result.as_ref().unwrap().1.path, first);
+        assert!(app.image_tools.message.is_none());
+        assert_eq!(
+            app.image_tools.copy_state(&second),
+            Some(CopyState::Copying)
+        );
     }
 
     #[test]
