@@ -59,6 +59,7 @@ struct Shell {
     system_rx: std::sync::mpsc::Receiver<daozai::system::Observation>,
     fullscreen: Option<daozai::display_layout::Bounds>,
     input_state:daozai::input::Monitor,
+    controls:daozai::system_controls::Service,
     #[cfg(windows)]
     input_keys:Option<daozai::input::Shortcuts>,
     #[cfg(windows)]
@@ -74,6 +75,10 @@ struct Shell {
     tray_opening:Option<(app::Unread,std::sync::mpsc::Receiver<Result<messenger::Target,OpenError>>)>,
     #[cfg(windows)]
     hidden: bool,
+    #[cfg(windows)]
+    capture: Option<daozai::system_capture::Pending>,
+    #[cfg(windows)]
+    capture_hidden_until: Option<Instant>,
     /// 毛玻璃皮肤的背景亮度采样（仅毛玻璃皮肤运行）。
     #[cfg(windows)]
     backdrop: Option<daozai::backdrop::Sampler>,
@@ -264,12 +269,20 @@ impl Shell {
         std::process::exit(0);
     }
 
+    fn control_action(&mut self,action:daozai::system_controls::Action) {
+        if !self.app.control_begin(&action) {return;}
+        let lane=action.lane();
+        if let Err(error)=self.controls.submit(action) {
+            self.app.control_event(daozai::system_controls::Event{lane,result:Err(error)});
+        }
+    }
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         diagnostics::graphics(cc);
         let running_compat=cc.wgpu_render_state.is_some();
         daozai::renderer::set_compat_dx12(cc.wgpu_render_state.as_ref().is_some_and(|state|state.adapter.get_info().backend==eframe::wgpu::Backend::Dx12));
         diagnostics::startup("加载本地配置");
         let mut app = App::new(&cc.egui_ctx, Options::default());
+        app.show_control_center();
         #[cfg(all(windows, feature = "sdk-material"))]
         let material_debug = daozai::material::debug_requested();
         app.render_compat_running=running_compat;
@@ -397,6 +410,7 @@ impl Shell {
             #[cfg(windows)] system_rx,
             fullscreen:None,
             input_state:daozai::input::Monitor::new(initial_input),
+            controls:daozai::system_controls::Service::new(cc.egui_ctx.clone()),
             #[cfg(windows)] input_keys:daozai::input::Shortcuts::start(),
             #[cfg(windows)] incoming,
             #[cfg(windows)] messengers:Default::default(),
@@ -404,6 +418,8 @@ impl Shell {
             #[cfg(windows)] opening_messenger:None,
             #[cfg(windows)] tray_opening:None,
             #[cfg(windows)] hidden:false,
+            #[cfg(windows)] capture:None,
+            #[cfg(windows)] capture_hidden_until:None,
             #[cfg(windows)] backdrop:None,
             #[cfg(windows)]
             native,
@@ -618,6 +634,8 @@ impl eframe::App for Shell {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        for event in self.controls.poll() {self.app.control_event(event);}
+        for action in self.app.control_requests() {self.control_action(action);}
         let update_start=Instant::now();
         #[cfg(all(windows, feature = "sdk-js", feature = "sdk-material"))]
         self.reconcile_material(ctx, _frame.wgpu_render_state());
@@ -766,7 +784,22 @@ impl eframe::App for Shell {
                 self.system_ready=true;
                 self.fullscreen=observation.fullscreen;
             }
-            self.hidden=!self.app.dragging_position() && daozai::display_layout::hide_for_fullscreen(self.app.settings.hide_fullscreen,self.fullscreen,daozai::display_layout::selected(&self.app.displays,&self.app.settings.display_id).map(|d|d.bounds));
+            if let Some(request) = &self.capture {
+                let now = Instant::now();
+                if request.expired(now) {
+                    self.capture = None;
+                    self.app.capture_failed(daozai::tr!("无法启动截图，请松开辅助键后重试", "Could not start capture. Release modifier keys and try again."));
+                } else if request.ready(now) && !daozai::system_capture::modifiers_down() {
+                    let kind = self.capture.take().unwrap().kind;
+                    match daozai::system_capture::launch(kind) {
+                        Ok(()) => self.capture_hidden_until = Some(now + Duration::from_millis(750)),
+                        Err(message) => self.app.capture_failed(message),
+                    }
+                }
+            }
+            let capture_hidden = self.capture.is_some() || self.capture_hidden_until.is_some_and(|at| Instant::now() < at);
+            if capture_hidden { ctx.request_repaint_after(Duration::from_millis(16)); }
+            self.hidden=capture_hidden || !self.app.dragging_position() && daozai::display_layout::hide_for_fullscreen(self.app.settings.hide_fullscreen,self.fullscreen,daozai::display_layout::selected(&self.app.displays,&self.app.settings.display_id).map(|d|d.bounds));
             // 毛玻璃：在岛体左右两侧和画布底边（都在窗口区域之外）取样，估计岛背后的明暗。
             if self.app.effective_skin().is_glass() && !self.hidden {
                 let sampler=self.backdrop.get_or_insert_with(daozai::backdrop::Sampler::start);
@@ -1084,6 +1117,9 @@ impl eframe::App for Shell {
             native.request_crop(tight,out.geometry_transitioning);
             let native_start=Instant::now();
             let (wait,timings)=native.update(region, hit, if self.hidden{None}else{out.notice_hit.map(r)},if self.hidden{None}else{out.file_drop_zone.map(r)},glass,out.blur,ppp, out.editing && !self.hidden, !self.hidden && out.expanded,if self.hidden {None}else{out.resident_clip.as_deref()});
+            if self.hidden {
+                if let Some(request) = &mut self.capture { request.mark_hidden(Instant::now()); }
+            }
             let repaint_start=Instant::now();
             if let Some(wait)=wait {
                 ctx.request_repaint_after(wait);
@@ -1233,6 +1269,22 @@ impl eframe::App for Shell {
                 Cmd::ToggleMute=>{
                     #[cfg(windows)] daozai::system::toggle_mute();
                     self.volume_quiet=PollClock::now();
+                },
+                Cmd::Control(action)=>self.control_action(action),
+                Cmd::SystemCapture(kind)=>{
+                    #[cfg(windows)] {
+                        if self.native.is_none() {
+                            self.app.capture_failed(daozai::tr!("当前窗口无法隐藏，请重启岛仔后再试", "The current window cannot be hidden. Restart Daozai and try again."));
+                            continue;
+                        }
+                        self.app.collapse_for_capture();
+                        self.capture = Some(daozai::system_capture::Pending::new(kind));
+                        ctx.request_repaint_after(Duration::from_millis(16));
+                    }
+                    #[cfg(not(windows))] {
+                        let _ = kind;
+                        self.app.say(daozai::tr!("系统截图和录屏仅支持 Windows", "System capture is available on Windows only"));
+                    }
                 },
                 Cmd::Copy(text)=>{ctx.copy_text(text);self.app.say(daozai::tr!("已复制", "Copied"));},
                 Cmd::Notify(title,body,sound)=>{
@@ -1603,6 +1655,11 @@ mod open_path_tests {
 }
 
 fn main() -> std::process::ExitCode {
+    // 在配置、诊断、插件和单实例初始化前处理短时管理员任务。
+    #[cfg(windows)]
+    if let Some(code) = daozai::system_controls::memory_optimization_command(std::env::args_os()) {
+        std::process::exit(code as i32);
+    }
     #[cfg(all(windows, feature = "sdk-js"))]
     if std::env::args_os().nth(1).is_some_and(|arg| arg == "--codex-task-hook") {
         daozai::sdk_spike::codex_tasks::run_hook();
