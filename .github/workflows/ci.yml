@@ -119,7 +119,8 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          sha256sum --check SHA256SUMS.txt
+          # PowerShell writes CRLF; strip carriage returns before Linux checksums.
+          tr -d '\r' < SHA256SUMS.txt | sha256sum --check -
           tag="windows-test-${RUN_NUMBER}-${RUN_ATTEMPT}"
           cat > release-notes.md <<EOF
           Windows x64 测试版。安装请下载 Daozai-Setup-*.exe；免安装使用请选择 ZIP。
