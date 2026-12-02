@@ -34,7 +34,8 @@ pub const AMBIENT_READBACK: std::time::Duration = std::time::Duration::from_nano
 
 /// 高帧率动画使用当帧提交、下一帧收取的同步路径，避免截图排队再多隔一帧。
 pub fn synchronized_readback(visible: bool, animating: bool, pace: std::time::Duration, frame_interval: std::time::Duration) -> bool {
-    visible && animating && pace <= frame_interval
+    // SDK 的 30 FPS 预算向上取整，而配置间隔就近取整，两者可能相差 1ns。
+    visible && animating && pace <= frame_interval.saturating_add(std::time::Duration::from_nanos(1))
 }
 
 /// 隐藏或锁屏时只收取已有结果，不因残留截图事件、动画或输入再发起读回。
@@ -424,6 +425,7 @@ mod tests {
         }
         assert!(synchronized_readback(true, true, AMBIENT_READBACK, AMBIENT_READBACK));
         assert!(synchronized_readback(true, true, Duration::from_secs_f64(1./30.), Duration::from_secs_f64(1./30.)));
+        assert!(synchronized_readback(true, true, Duration::from_nanos(33_333_334), Duration::from_secs_f64(1./30.)), "SDK rounding must not disable synchronized 30 FPS readback");
         assert!(!synchronized_readback(false, true, AMBIENT_READBACK, AMBIENT_READBACK), "hidden media must not create a screenshot feedback loop");
         assert!(!synchronized_readback(true, false, AMBIENT_READBACK, AMBIENT_READBACK));
         assert!(!synchronized_readback(true, true, Duration::from_millis(50), AMBIENT_READBACK), "20 FPS pet must not start a 60 FPS capture loop");
