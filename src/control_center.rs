@@ -528,7 +528,7 @@ impl App {
         let title = match view {
             View::Workbench => crate::tr!("工作台", "Workbench"),
             View::AiAssistant => crate::tr!("AI 操作助手", "AI Assistant"),
-            View::Home => crate::tr!("控制中心", "Control Center"),
+            View::Home => crate::tr!("系统控制", "System controls"),
             View::Displays => crate::tr!("屏幕亮度", "Display brightness"),
             View::Wifi => "Wi-Fi",
             View::Memory => crate::tr!("内存优化", "Memory"),
@@ -543,7 +543,7 @@ impl App {
             if let Some(header) = c.edge_control(380.0, 4.0, 28.0, 28.0) {
                 let settings = header
                     .hit(380.0, 4.0, 28.0, 28.0, "page-settings")
-                    .on_hover_text(crate::tr!("控制中心设置", "Control Center Settings"));
+                    .on_hover_text(crate::tr!("工作台设置", "Workbench settings"));
                 paint::gear(&header.scaled(394.0, 18.0, 0.8), 394.0, 18.0, theme::GRAY);
                 if header.live && settings.clicked() {
                     self.settings_tab = crate::extras::SETTINGS_TAB_CONTROL_CENTER;
@@ -556,14 +556,14 @@ impl App {
             .on_hover_text(if view == View::Images && self.image_tools.return_view == View::AiAssistant {
                 crate::tr!("返回 AI 助手", "Back to AI Assistant")
             } else if view == View::Images && self.image_tools.return_view == View::Home {
-                crate::tr!("返回控制中心", "Back to Control Center")
+                crate::tr!("返回系统控制", "Back to system controls")
             } else if matches!(view, View::Images | View::AiAssistant) || view == View::Home && self.workbench_return {
                 crate::tr!("返回工作台", "Back to Workbench")
             } else if view == View::Home || view == View::Workbench {
                 crate::tr!("返回原页面", "Back to previous page")
             } else if view == View::SystemMemory {
                 crate::tr!("返回内存优化", "Back to memory optimization")
-            } else { crate::tr!("返回控制中心", "Back to Control Center") });
+            } else { crate::tr!("返回系统控制", "Back to system controls") });
         paint::chevron(c, 21.0, 18.0, -1.0, 0.0, 0.0);
         if c.live && back.clicked() {
             if view == View::Workbench || (view == View::Home && !self.workbench_return) {

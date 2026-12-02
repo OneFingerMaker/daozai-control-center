@@ -1776,7 +1776,7 @@ fn settings_groups()->[(&'static str,usize,usize,&'static str);15 + cfg!(feature
         (crate::tr!("位置", "Position"),SETTINGS_TAB_POSITION,SETTINGS_TAB_POSITION,""),
         (crate::tr!("页面管理", "Pages"),SETTINGS_TAB_PAGES,SETTINGS_TAB_PAGES,""),
         (crate::tr!("音乐", "Music"),1,1,crate::tr!("功能", "Features")),
-        (crate::tr!("控制中心", "Control Center"),SETTINGS_TAB_CONTROL_CENTER,SETTINGS_TAB_CONTROL_CENTER,""),
+        (crate::tr!("工作台", "Workbench"),SETTINGS_TAB_CONTROL_CENTER,SETTINGS_TAB_CONTROL_CENTER,""),
         (crate::tr!("待办与置物", "Tasks & Shelf"),4,5,""),
         (crate::tr!("消息提醒", "Notifications"),6,6,""),
         (crate::tr!("邮箱", "Mail"),7,7,""),
@@ -1995,8 +1995,15 @@ impl App {
         if enable {self.set_page_visible(page,true);}
         if open {
             self.settings_open=false;
-            if page==crate::app::CALENDAR_PAGE {self.open_calendar(None);}
-            else {if page==crate::app::SHELF_PAGE {self.shelf_tab=0;} self.show_page(page);}
+            match page {
+                crate::app::CALENDAR_PAGE => self.open_calendar(None),
+                crate::app::CONTROL_CENTER_PAGE => self.show_workbench(),
+                crate::app::SHELF_PAGE => {
+                    self.shelf_tab=0;
+                    self.show_page(page);
+                }
+                _ => self.show_page(page),
+            }
         }
         self.module_on(page)
     }
@@ -2203,12 +2210,9 @@ impl App {
                     if tab==4 {crate::sdk_spike::live_settings(ui);}
                     match tab {
                     SETTINGS_TAB_CONTROL_CENTER=>{
-                        let on=self.settings_feature_header(ui,crate::app::CONTROL_CENTER_PAGE,crate::tr!("音量、亮度、网络、内存与截屏录屏", "Volume, brightness, network, memory and capture"),|_,_|{});
-                        ui.add_enabled_ui(on,|ui|{
-                            settings_card(ui,|ui|{
-                                settings_hint(ui,crate::tr!("在页面管理中调整工作台的顺序。关闭后停止 AI 操作，已提交的图片任务继续处理。", "Reorder the Workbench in Pages. Turning it off stops AI actions while queued image tasks finish."));
-                                if ui.button(crate::tr!("打开控制中心", "Open Control Center")).clicked(){self.settings_open=false;self.show_workbench();}
-                            });
+                        self.settings_feature_header(ui,crate::app::CONTROL_CENTER_PAGE,crate::tr!("图片处理、后台任务与系统控制", "Image tools, background tasks, and system controls"),|_,_|{});
+                        settings_card(ui,|ui|{
+                            settings_hint(ui,crate::tr!("在页面管理中调整工作台的顺序。关闭后停止 AI 操作，已提交的图片任务继续处理。", "Reorder the Workbench in Pages. Turning it off stops AI actions while queued image tasks finish."));
                         });
                     }
                     15=>{
@@ -2294,7 +2298,7 @@ impl App {
                             if self.plugins.page_shortcut_settings(ui,&mut self.settings.show_page_shortcuts,&mut self.settings.hide_page_arrows) {
                                 ui.separator();
                             }
-                            let descriptions=[crate::tr!("播放控制与同步歌词", "Playback controls and synced lyrics"),crate::tr!("番茄钟与休息计时", "Pomodoro and break timers"),crate::tr!("喝水与久坐提醒", "Hydration and stand-up alerts"),crate::tr!("临时收纳文件位置", "Temporarily hold files"),crate::tr!("任务清单与到期提醒", "Task lists and due alerts"),crate::tr!("邮件摘要与验证码", "Mail summaries and verification codes"),crate::tr!("Agent 剩余额度和账号切换", "Remaining AI usage and account switching"),crate::tr!("月历、邮件邀请与工作日程", "Calendar, email invitations, and work events"),crate::tr!("当地天气与七日预报", "Local weather and a seven-day forecast"),crate::tr!("处理器、显卡、内存、网络与磁盘", "CPU, GPU, memory, network, and disk"),crate::tr!("蓝牙设备连接状态与多来源电量", "Bluetooth connection status and battery levels"),crate::tr!("音量、亮度、网络、内存与截屏录屏", "Volume, brightness, network, memory and capture")];
+                            let descriptions=[crate::tr!("播放控制与同步歌词", "Playback controls and synced lyrics"),crate::tr!("番茄钟与休息计时", "Pomodoro and break timers"),crate::tr!("喝水与久坐提醒", "Hydration and stand-up alerts"),crate::tr!("临时收纳文件位置", "Temporarily hold files"),crate::tr!("任务清单与到期提醒", "Task lists and due alerts"),crate::tr!("邮件摘要与验证码", "Mail summaries and verification codes"),crate::tr!("Agent 剩余额度和账号切换", "Remaining AI usage and account switching"),crate::tr!("月历、邮件邀请与工作日程", "Calendar, email invitations, and work events"),crate::tr!("当地天气与七日预报", "Local weather and a seven-day forecast"),crate::tr!("处理器、显卡、内存、网络与磁盘", "CPU, GPU, memory, network, and disk"),crate::tr!("蓝牙设备连接状态与多来源电量", "Bluetooth connection status and battery levels"),crate::tr!("图片处理、后台任务与系统控制", "Image tools, background tasks, and system controls")];
                             settings_hint(ui,crate::tr!("拖动左侧手柄或点击上下箭头调整岛上顺序。关闭后暂停后台运行，保留已有数据。选择「关闭并隐藏」可从设置左栏收起入口，合并入口需隐藏组内所有功能。", "Drag the handles or use the arrows to reorder pages. Turning a feature off pauses it and keeps its data. To hide a group from the sidebar, hide all its features."));
                             use crate::model::OrderedPage;
                             #[derive(Clone)]

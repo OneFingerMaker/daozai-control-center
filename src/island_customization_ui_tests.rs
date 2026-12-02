@@ -132,7 +132,11 @@ fn sorted_workbench_opens_from_navigation_and_shares_the_control_center_toggle()
     assert_eq!(h.app.page(), SHELF_PAGE);
     h.app.show_workbench();
     assert!(!h.app.control_center_open);
+    assert!(!h.app.module_on(CONTROL_CENTER_PAGE));
+    assert!(h.app.settings_open);
     assert_eq!(h.app.settings_tab, crate::extras::SETTINGS_TAB_CONTROL_CENTER);
+    let settings = settings_frame(&mut h, egui::vec2(690.0, 720.0), vec![]);
+    text_position(&settings, "工作台");
     h.app.show_control_center();
     assert!(!h.app.control_center_open);
 
@@ -140,6 +144,18 @@ fn sorted_workbench_opens_from_navigation_and_shares_the_control_center_toggle()
     h.app.show_control_center();
     assert!(h.app.control_center_open);
     assert_eq!(h.app.controls.view, View::Home);
+
+    let size = egui::vec2(690.0, 720.0);
+    for _ in 0..3 { settings_frame(&mut h, size, vec![]); }
+    let open = text_position(&settings_frame(&mut h, size, vec![]), "打开");
+    for pressed in [true, false] {
+        settings_frame(&mut h, size, vec![
+            egui::Event::PointerMoved(open),
+            egui::Event::PointerButton { pos: open, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() },
+        ]);
+    }
+    assert!(!h.app.settings_open);
+    assert_eq!(h.app.controls.view, View::Workbench);
 }
 
 #[test]
