@@ -1457,7 +1457,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(shown, "收起的岛显示常驻内容");
-        app.notice = Some(crate::extras::Alert {
+        app.notice = Some(crate::extras::Alert {notice_id:0,
             source: crate::extras::AlertSource::Internal,
             title: "测试弹窗".into(),
             body: String::new(),

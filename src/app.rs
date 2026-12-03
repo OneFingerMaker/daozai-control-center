@@ -220,6 +220,8 @@ pub enum Cmd {
     Focus,
     Reveal(PathBuf),
     Copy(String),
+    /// 仅携带记录标识，执行时重新检查隐私与复制时限。
+    CopyNotificationCode(u64),
     Notify(String, String, NotificationSound),
     RequestNotifications,
     RequestQqNotifications,
@@ -1031,6 +1033,7 @@ pub struct App {
     messenger_scroll: f32,
     pub(crate) alerts: std::collections::VecDeque<Alert>,
     pub(crate) history: std::collections::VecDeque<Alert>,
+    pub(crate) notification_center: crate::notification_center::State,
     pub(crate) pending: Vec<Cmd>,
     pub(crate) todo_first: usize,
     pub(crate) todo_choosing: bool,
@@ -1260,7 +1263,7 @@ impl App {
             settings_plugin:None,
             forced_open_until:0.0, settings_open:false, settings_window:std::sync::Arc::new(std::sync::Mutex::new(crate::settings_window::State::load())), displays:Vec::new(), browser_at_top:false, browser_minimal_active:false, glass_tint:0.0, fluid:Default::default(), fluid_origin:Pos2::ZERO, fluid_art:None, fluid_title:String::new(), screen:None, horizontal_width:WIN_W, settings_focus_requested:false, settings_tab:0, settings_category:0, messenger_statuses:Default::default(), notification_apps:model::NotificationApps::load(), subpage:None, task_dialog:None,
             listener_status: crate::tr!("尚未连接", "Not connected").into(),
-            notification_bell_until: 0.0, notification_bell_at: -10.0, notice: None, hud_notice: None, hud_alpha: 0.0, notice_width:Spring::new(0.0,CLOSE.0,CLOSE.1), notice_details:false, pending_messengers:Vec::new(), messenger_scroll:0.0, alerts: Default::default(), history: Default::default(), pending: vec![],
+            notification_bell_until: 0.0, notification_bell_at: -10.0, notice: None, hud_notice: None, hud_alpha: 0.0, notice_width:Spring::new(0.0,CLOSE.0,CLOSE.1), notice_details:false, pending_messengers:Vec::new(), messenger_scroll:0.0, alerts: Default::default(), history: Default::default(), notification_center: crate::notification_center::State::load(), pending: vec![],
             #[cfg(windows)]
             plugin_notice_ui: Default::default(),
             #[cfg(windows)]
@@ -2467,6 +2470,7 @@ impl App {
         self.settings.minimal=enabled;if enabled {self.settings.pet=false;}self.settings.save();
     }
     pub(crate) fn notification_bell(&self)->Option<f64>{
+        if self.notification_center.dnd {return None;}
         let mail=self.mail.bell_at.filter(|at|self.module_on(MAIL_PAGE)&&self.t<at+6.0);
         if self.t<self.notification_bell_until {
             Some(mail.map_or(self.notification_bell_at,|at|self.notification_bell_at.max(at)))
@@ -2556,7 +2560,8 @@ impl App {
             return match self.controls.view {
                 crate::system_controls::View::Images=>crate::image_task_ui::HEIGHT,
                 crate::system_controls::View::Market=>crate::market_watch::HEIGHT,
-                crate::system_controls::View::Extras=>300.0,
+                crate::system_controls::View::Extras=>360.0,
+                crate::system_controls::View::Notifications=>crate::notification_center_ui::HEIGHT,
                 crate::system_controls::View::Interaction=>360.0,
                 _=>crate::control_center::HEIGHT,
             };
@@ -2610,6 +2615,7 @@ impl App {
         self.last_t = Some(env.t);
         self.t = env.t;
         self.fullscreen_hidden=env.fullscreen_hidden;
+        if env.screen_locked {self.notification_center.redact(|alert|!matches!(alert.source,crate::extras::AlertSource::External(_)));}
         if !self.open || env.fullscreen_hidden || env.screen_locked {
             self.page_switcher_open = false;
         }
@@ -2870,6 +2876,16 @@ impl App {
         {
             self.page_switcher_open=false;
         }
+        let notification_popup=self.control_center_open && self.controls.view==crate::system_controls::View::Notifications
+            && ctx.memory(|memory|memory.any_popup_open());
+        if self.control_center_open && self.controls.view==crate::system_controls::View::Notifications
+            && !ctx.viewport(|viewport|viewport.ime_owns_keys)
+            && (notification_popup || self.notification_center.selected.is_some())
+            && ctx.input_mut(|input|input.consume_key(egui::Modifiers::NONE,egui::Key::Escape))
+        {
+            if notification_popup {ctx.memory_mut(|memory|memory.close_popup());}
+            else {self.notification_center.selected=None;}
+        }
         #[cfg(feature="sdk-js")]
         if self.plugin_form_focused && !ctx.viewport(|viewport|viewport.ime_owns_keys)
             && ctx.input_mut(|i|i.consume_key(egui::Modifiers::NONE,egui::Key::Escape))
@@ -2895,7 +2911,7 @@ impl App {
         let island_prompt_pending = self.plugins.island_prompt_pending();
         #[cfg(not(feature="sdk-js"))]
         let island_prompt_pending = false;
-        if !self.page_switcher_open && !island_prompt_pending && !plugin_notice_detail && (!self.is_editing() || self.todo_choosing) && page_hover && self.open && self.reveal > 0.95 {
+        if !self.page_switcher_open && !notification_popup && !island_prompt_pending && !plugin_notice_detail && (!self.is_editing() || self.todo_choosing) && page_hover && self.open && self.reveal > 0.95 {
             let (scroll, left, right, esc) = ctx.input(|i| (i.raw_scroll_delta.y, i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight), i.key_pressed(egui::Key::Escape)));
             if esc { self.hover_lock = true;
                 if self.interaction.config.mode!=crate::island_interaction::OpenMode::Hover {
@@ -3516,6 +3532,7 @@ impl App {
     }
     /// 收起时叠放区沿胶囊方向的长度。
     fn unread_stack_len(&self,horizontal:bool)->f32 {
+        if self.notification_dnd() && !self.open {return 0.0;}
         let icons=self.unread_sources().len()+self.health_badges().len();
         #[cfg(windows)]
         let icons=icons+self.plugin_notice_ui.collapsed_count();
@@ -3560,6 +3577,7 @@ impl App {
     }
 
     fn messenger_badge_rect(&self,win:Rect,panel:Rect)->Option<Rect>{
+        if self.notification_dnd() && !self.open {return None;}
         if self.unread_count()==0 || self.browser_minimal_active && !self.open {return None;}
         // 完整横幅已包含该来源图标。歌词模式和横幅收起后使用常驻入口。
         if !self.open && !self.compact_notices() && self.unread_count()==1 && self.pending_messengers.len()==1

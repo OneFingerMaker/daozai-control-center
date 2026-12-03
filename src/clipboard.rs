@@ -600,6 +600,17 @@ pub fn copy_history(text: &str) -> bool {
     raw::set_string(text).is_ok() && raw::set_without_clear(format.get(), &[1]).is_ok()
 }
 
+/// Copy a sensitive value without adding it to app, Windows, or cloud clipboard history.
+#[cfg(windows)]
+pub fn copy_sensitive(text: &str) -> Result<(), String> {
+    win::copy_sensitive(text)
+}
+
+#[cfg(not(windows))]
+pub fn copy_sensitive(_text: &str) -> Result<(), String> {
+    Err("当前平台不支持受保护的验证码复制".into())
+}
+
 #[cfg(windows)]
 mod win {
     use super::Shared;
@@ -613,6 +624,113 @@ mod win {
     use windows::Win32::UI::WindowsAndMessaging::*;
 
     const WM_CLIPBOARDUPDATE: u32 = 0x031D;
+
+    const SENSITIVE_FORMATS: [(&str, &[u8]); 3] = [
+        // The listener's excluded() checks presence of this format.
+        ("ExcludeClipboardContentFromMonitorProcessing", &[1]),
+        ("CanIncludeInClipboardHistory", &0u32.to_le_bytes()),
+        ("CanUploadToCloudClipboard", &0u32.to_le_bytes()),
+    ];
+
+    fn sensitive_formats() -> Result<[(u32, &'static [u8]); 3], String> {
+        let mut formats = [(0, &[][..]); 3];
+        for (target, (name, payload)) in formats.iter_mut().zip(SENSITIVE_FORMATS) {
+            let format = clipboard_win::register_format(name)
+                .ok_or("无法注册剪贴板隐私标记")?;
+            *target = (format.get(), payload);
+        }
+        Ok(formats)
+    }
+
+    struct SensitiveClipboardOwner(HWND);
+
+    impl Drop for SensitiveClipboardOwner {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = DestroyWindow(self.0);
+            }
+        }
+    }
+
+    pub(super) fn copy_sensitive(text: &str) -> Result<(), String> {
+        use clipboard_win::{options::NoClear, raw, Clipboard};
+        // CF_UNICODETEXT terminates at NUL; reject truncation before changing the clipboard.
+        if text.is_empty() || text.contains('\0') || text.len() > i32::MAX as usize {
+            return Err("验证码内容无效，无法复制".into());
+        }
+        let formats = sensitive_formats()?;
+        // EmptyClipboard needs a real owner. The invisible window lives until after
+        // Clipboard drops, and all formats are published under the same native lock.
+        let owner = SensitiveClipboardOwner(unsafe {
+            CreateWindowExW(
+                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                w!("STATIC"),
+                w!(""),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                None,
+                None,
+            )
+            .map_err(|_| "无法创建受保护的剪贴板窗口")?
+        });
+        let _clipboard = Clipboard::new_attempts_for(owner.0.0, 10)
+            .map_err(|_| "剪贴板正被占用，请稍后重试")?;
+        raw::empty().map_err(|_| "无法清空剪贴板，请重试")?;
+        // Install every privacy marker before the secret. Failure may leave only
+        // markers, never unmarked text. Do not use set_string(), which clears them.
+        for (format, payload) in formats {
+            raw::set_without_clear(format, payload)
+                .map_err(|_| "无法设置剪贴板隐私标记，未复制验证码")?;
+        }
+        // clipboard-win owns movable HGLOBALs until SetClipboardData succeeds;
+        // allocation/locking/write failures free them without logging the content.
+        raw::set_string_with(text, NoClear)
+            .map_err(|_| "无法复制验证码，请重试".to_owned())
+    }
+
+    #[cfg(test)]
+    mod sensitive_tests {
+        use super::*;
+
+        #[test]
+        fn sensitive_copy_formats_exclude_monitor_history_and_cloud() {
+            // Registering/inspecting format IDs never opens or replaces the user's clipboard.
+            let formats = sensitive_formats().unwrap();
+            let names: Vec<_> = formats
+                .iter()
+                .map(|(id, _)| clipboard_win::raw::format_name_big(*id).unwrap())
+                .collect();
+            assert_eq!(
+                names,
+                [
+                    "ExcludeClipboardContentFromMonitorProcessing",
+                    "CanIncludeInClipboardHistory",
+                    "CanUploadToCloudClipboard",
+                ]
+            );
+            assert!(!formats[0].1.is_empty(), "exclusion must be a materialized format");
+            for (_, payload) in &formats[1..] {
+                assert_eq!(*payload, 0u32.to_le_bytes());
+            }
+            let mut ids = formats.map(|(id, _)| id);
+            ids.sort_unstable();
+            assert!(ids[0] != 0 && ids.windows(2).all(|pair| pair[0] != pair[1]));
+        }
+
+        #[test]
+        fn sensitive_copy_rejects_truncated_values_before_touching_clipboard() {
+            assert!(copy_sensitive("").is_err());
+            let malformed = "private-code\0trailing";
+            let error = copy_sensitive(malformed).unwrap_err();
+            assert!(!error.contains("private-code"));
+            assert!(!error.contains("trailing"));
+        }
+    }
 
     struct State {
         shared: Shared,

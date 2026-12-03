@@ -26,6 +26,10 @@ mod settings_redesign;
 mod page_switcher;
 #[path="notification_privacy_ui_tests.rs"]
 mod notification_privacy;
+#[path="notification_runtime_ui_tests.rs"]
+mod notification_runtime;
+#[path="notification_center_ui_tests.rs"]
+mod notification_center;
 use eframe::egui::{self, Pos2, Rect, Vec2};
 use std::sync::Mutex;
 
@@ -6290,7 +6294,8 @@ fn frame_control_draw(h:&mut H,cursor:Option<Pos2>,events:Vec<egui::Event>) {
             native_pixels_per_point:Some(ppp),..Default::default()
         })).collect(),..Default::default()};
     let output=h.ctx.run(raw,|ctx|{egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx,|ui|{
-        h.app.frame(ui,win,&env);
+        let frame=h.app.frame(ui,win,&env);
+        h.hit=frame.hit;h.region=frame.region;h.cmds.extend(frame.cmds);
     });});
     h.shapes=output.shapes;
 }

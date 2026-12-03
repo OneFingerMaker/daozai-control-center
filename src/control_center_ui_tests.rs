@@ -677,6 +677,7 @@ fn control_center_new_controls_fit_all_docks_and_render_device_previews() {
             View::SystemMemory,
             View::CaptureTools,
             View::FrameRate,
+            View::Notifications,
         ] {
             // 每页单独展开，避免累计预览超过四秒后按正常规则自动收起。
             h.app.show_control_center();
@@ -700,6 +701,7 @@ fn control_center_new_controls_fit_all_docks_and_render_device_previews() {
                 View::Extras => &["extras-interaction", "extras-market"],
                 View::Interaction => &["island-liquid-toggle", "island-press-toggle"],
                 View::Market => &[],
+                View::Notifications => &["notification-dnd", "notification-clear"],
                 View::Displays => &["control-displays-refresh", "control-center-brightness"],
                 View::Wifi => &[
                     "control-wifi-location",
