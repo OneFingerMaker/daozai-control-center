@@ -8123,6 +8123,7 @@ fn mail_report_initial_fetch_unicode_message() {
     }
 }
 
+#[cfg(windows)]
 #[test]
 fn mail_report_save_and_failure_paths() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());

@@ -537,7 +537,7 @@ impl App {
         let title = match view {
             View::Workbench => crate::tr!("工作台", "Workbench"),
             View::Extras => crate::tr!("更多功能", "More tools"),
-            View::Interaction => crate::tr!("灵动交互", "Island interaction"),
+            View::Interaction => crate::tr!("灵动交互", "Interaction"),
             View::Market => crate::tr!("自选行情", "Market watch"),
             View::Home => crate::tr!("系统控制", "System controls"),
             View::Displays => crate::tr!("屏幕亮度", "Display brightness"),
@@ -607,7 +607,7 @@ impl App {
                 if view == View::Home { 245.0 } else { 315.0 },
                 6.0,
                 61.0,
-                "更多功能",
+                crate::tr!("更多功能", "More tools"),
                 "island-extras-entry",
                 true,
             )

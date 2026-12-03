@@ -13,22 +13,22 @@ impl App {
         for (index, title, caption, id, view) in [
             (
                 0,
-                "灵动交互",
-                "展开方式、液态拖动、按压反馈与主题",
+                crate::tr!("灵动交互", "Island interaction"),
+                crate::tr!("展开方式、液态拖动、按压反馈与主题", "Open mode, liquid drag, press feedback and themes"),
                 "extras-interaction",
                 Some(View::Interaction),
             ),
             (
                 1,
-                "剪贴板历史",
-                "文字和图片，点击取回、固定常用内容",
+                crate::tr!("剪贴板历史", "Clipboard history"),
+                crate::tr!("文字和图片，点击取回、固定常用内容", "Text and images: restore or pin favorites"),
                 "extras-clipboard",
                 None,
             ),
             (
                 2,
-                "自选行情",
-                "A 股 / 美股、最近行情与同日分时",
+                crate::tr!("自选行情", "Market watch"),
+                crate::tr!("A 股 / 美股、最近行情与同日分时", "China / US stocks, quotes and intraday charts"),
                 "extras-market",
                 Some(View::Market),
             ),
@@ -46,7 +46,7 @@ impl App {
                 Color32::from_white_alpha(if response.hovered() { 31 } else { 18 }),
             );
             c.text(56., y + 20., title, 13., W::Semibold, theme::WHITE, H::Left);
-            c.text(56., y + 38., caption, 10., W::Regular, theme::GRAY, H::Left);
+            c.text(56., y + 38., &c.fit(caption, 10., W::Regular, 281.), 10., W::Regular, theme::GRAY, H::Left);
             crate::paint::chevron(
                 c,
                 357.,
@@ -67,7 +67,7 @@ impl App {
         c.text(
             43.,
             247.,
-            "原有播放、天气、通知与系统控制继续使用原入口",
+            &c.fit(crate::tr!("原有播放、天气、通知与系统控制继续使用原入口", "Music, weather, alerts and system controls keep their entries."), 10., W::Regular, 333.),
             10.,
             W::Regular,
             theme::GRAY,
@@ -79,7 +79,7 @@ impl App {
         c.text(
             43.,
             53.,
-            "展开方式",
+            crate::tr!("展开方式", "Open mode"),
             11.,
             W::Semibold,
             theme::WHITE,
@@ -110,7 +110,7 @@ impl App {
         c.text(
             43.,
             109.,
-            "双击展开面板中间的拖动把手，可暂停自动展开",
+            &c.fit(crate::tr!("双击展开面板中间的拖动把手，可暂停自动展开", "Double-click the center grip to pause automatic opening."), 10., W::Regular, 333.),
             10.,
             W::Regular,
             theme::GRAY,
@@ -119,7 +119,7 @@ impl App {
         c.text(
             43.,
             124.,
-            "暂停后点击岛旁的“恢复”，原有按钮操作照常",
+            &c.fit(crate::tr!("暂停后点击岛旁的“恢复”，原有按钮操作照常", "Click Show beside the island to resume; other controls still work."), 10., W::Regular, 333.),
             10.,
             W::Regular,
             theme::GRAY,
@@ -128,13 +128,13 @@ impl App {
         for (y, label, on, id) in [
             (
                 140.,
-                "液态拖动",
+                crate::tr!("液态拖动", "Liquid drag"),
                 self.interaction.config.liquid_drag,
                 "island-liquid-toggle",
             ),
             (
                 172.,
-                "表情按压反馈",
+                crate::tr!("表情按压反馈", "Press feedback"),
                 self.interaction.config.press_feedback,
                 "island-press-toggle",
             ),
@@ -145,7 +145,7 @@ impl App {
                 284.,
                 y,
                 92.,
-                if on { "已开启" } else { "已关闭" },
+                if on { crate::tr!("已开启", "On") } else { crate::tr!("已关闭", "Off") },
                 id,
                 true,
             ) {
@@ -157,7 +157,7 @@ impl App {
                 self.interaction.save();
             }
         }
-        c.text(43., 217., "主题", 11., W::Semibold, theme::WHITE, H::Left);
+        c.text(43., 217., crate::tr!("主题", "Theme"), 11., W::Semibold, theme::WHITE, H::Left);
         for (i, skin) in crate::model::Skin::ALL.into_iter().enumerate() {
             let label = format!(
                 "{}{}",
@@ -182,7 +182,7 @@ impl App {
             }
         }
         let message = if self.interaction.message.is_empty() {
-            "动效遵循系统动画设置，继续按所选帧率按需刷新"
+            crate::tr!("动效遵循系统动画设置，继续按所选帧率按需刷新", "Animations follow system settings and the selected frame rate.")
         } else {
             &self.interaction.message
         };
@@ -198,7 +198,7 @@ impl App {
         c.text(
             43.,
             328.,
-            "形状、大小与毛玻璃细节仍可在原外观设置调整",
+            &c.fit(crate::tr!("形状、大小与毛玻璃细节仍可在原外观设置调整", "Shape, size and blur remain in Appearance settings."), 9.5, W::Regular, 333.),
             9.5,
             W::Regular,
             theme::GRAY,

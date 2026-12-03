@@ -1,4 +1,4 @@
-//! Input regression for image rows shifting underneath an in-progress click.
+//! Input regression for clipboard rows shifting underneath an in-progress click.
 use super::{ENV_LOCK, H};
 use crate::app::SHELF_PAGE;
 use eframe::egui::{self, Id};
@@ -108,4 +108,74 @@ fn clipboard_image_delete_gesture_does_not_transfer_to_a_new_row() {
     assert!(!h.app.clipboard.copy_pending());
     drop(h);
     std::fs::remove_dir_all(data).unwrap();
+}
+
+fn text_gesture_does_not_transfer_to_a_new_row(pin: bool) {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let mut h = H::new();
+    let data = crate::model::config_dir();
+    h.app.settings.pet = false;
+    h.app.settings.notifications = false;
+    if h.app.market.automatic() {
+        h.app.market.toggle_automatic();
+    }
+    h.app.settings.clipboard_history = true;
+    h.app.clipboard.set_enabled(true);
+    h.app.show_page(SHELF_PAGE);
+    h.app.shelf_tab = 1;
+    assert!(h.app.clipboard.record("older text A"));
+    h.hover(H::local(200.0, 60.0), 0.8);
+    h.frame(vec![]);
+    let x = if pin { 332.0 } else { 353.5 };
+    let old_point = H::local(x, 44.0);
+    h.cursor = Some(old_point);
+    h.frame(vec![egui::Event::PointerMoved(old_point)]);
+    h.frame(vec![egui::Event::PointerButton {
+        pos: old_point,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: Default::default(),
+    }]);
+    assert_eq!(h.app.clipboard.lock().items.len(), 1);
+    assert!(!h.app.clipboard.lock().items[0].pinned);
+
+    assert!(h.app.clipboard.record("newer text B"));
+    let before = h.app.clipboard.lock().items.clone();
+    // The insertion and release share a frame, so egui still has A's old hit rectangle.
+    h.frame(vec![egui::Event::PointerButton {
+        pos: old_point,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: Default::default(),
+    }]);
+    assert_eq!(
+        h.app.clipboard.lock().items,
+        before,
+        "the old gesture must not delete or pin the newly inserted text"
+    );
+
+    h.frame(vec![]);
+    h.click(H::local(x, 66.5));
+    let remaining = h.app.clipboard.lock().items.clone();
+    assert_eq!(remaining[0].text, "newer text B");
+    assert!(!remaining[0].pinned, "B must stay untouched");
+    if pin {
+        assert_eq!(remaining.len(), 2);
+        assert_eq!(remaining[1].text, "older text A");
+        assert!(remaining[1].pinned, "a fresh click must still pin A");
+    } else {
+        assert_eq!(remaining.len(), 1, "a fresh click must still delete A");
+    }
+    drop(h);
+    std::fs::remove_dir_all(data).unwrap();
+}
+
+#[test]
+fn clipboard_text_delete_gesture_does_not_transfer_to_a_new_row() {
+    text_gesture_does_not_transfer_to_a_new_row(false);
+}
+
+#[test]
+fn clipboard_text_pin_gesture_does_not_transfer_to_a_new_row() {
+    text_gesture_does_not_transfer_to_a_new_row(true);
 }

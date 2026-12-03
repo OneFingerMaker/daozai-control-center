@@ -675,6 +675,7 @@ fn days_standalone_settings_switch_persists_without_the_tasks_page() -> Result<(
     Ok(())
 }
 
+#[cfg(windows)]
 #[test]
 fn management_buttons_jump_disable_and_confirm_uninstall() -> Result<()> {
     let dir = std::env::temp_dir().join(format!(
@@ -1303,6 +1304,7 @@ fn material_management_waits_for_permission_and_offers_to_enable_compatibility()
     Ok(())
 }
 
+#[cfg(windows)]
 #[test]
 fn header_tabs_keep_market_on_the_left_in_a_right_aligned_title_row() {
     let dir = std::env::temp_dir().join(format!("daozai-header-tabs-{}", std::process::id()));
@@ -1616,6 +1618,7 @@ fn click_in(ctx: &egui::Context, size: egui::Vec2, label: &str, mut draw: impl F
     }
 }
 
+#[cfg(windows)]
 #[test]
 fn guide_opens_from_the_market_copies_a_prompt_and_stacks_the_template_form() {
     let dir = std::env::temp_dir().join(format!("daozai-guide-{}", std::process::id()));

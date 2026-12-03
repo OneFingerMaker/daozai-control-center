@@ -4094,7 +4094,7 @@ impl App {
         }.intersect(win);
         let response=ui.interact(rect,egui::Id::new("island-open-handle"),egui::Sense::click());
         ui.painter().rect_filled(rect,7.,if response.hovered(){Color32::from_gray(88)}else{Color32::from_gray(48)});
-        ui.painter().text(rect.center(),egui::Align2::CENTER_CENTER,if self.interaction.paused{"恢复"}else{"展开"},theme::font(9.,W::Semibold),Color32::WHITE);
+        ui.painter().text(rect.center(),egui::Align2::CENTER_CENTER,if self.interaction.paused{crate::tr!("恢复", "Show")}else{crate::tr!("展开", "Open")},theme::font(9.,W::Semibold),Color32::WHITE);
         if response.clicked(){self.interaction.resume();self.hover_lock=false;self.show_page(self.page);}
         Some(rect)
     }

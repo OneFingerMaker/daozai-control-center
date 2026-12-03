@@ -583,7 +583,7 @@ impl App {
             let r = if let Some(image)=&clip.image {
                 c.hit(48.0,y-10.0,323.0,20.0,("clip-image",image.file.as_str()))
             } else {
-                c.hit(48.0, y - 10.0, 323.0, 20.0, ("clip", index, clip.text.len(), clip.at.as_str()))
+                c.hit(48.0, y - 10.0, 323.0, 20.0, ("clip-text", clip.text.as_str()))
             };
             let (h, _) = c.hover_t(&r);
             if h > 0.01 {
@@ -615,19 +615,19 @@ impl App {
             let pin = if let Some(image)=&clip.image {
                 c.hit(323.0,y-9.0,18.0,18.0,("clip-image-pin",image.file.as_str()))
             } else {
-                c.hit(323.0,y-9.0,18.0,18.0,("clip-pin",index))
+                c.hit(323.0,y-9.0,18.0,18.0,("clip-text-pin",clip.text.as_str()))
             }.on_hover_text(if clip.pinned { crate::tr!("取消固定", "Unpin") } else { crate::tr!("固定（清空时保留）", "Pin to keep when clearing history") });
             paint::pin(c, 332.0, y, 9.0, if clip.pinned || pin.hovered() { theme::BLUE } else { theme::GRAY });
             let delete = if let Some(image)=&clip.image {
                 c.hit(345.0,y-9.0,17.0,18.0,("clip-image-delete",image.file.as_str()))
             } else {
-                c.hit(345.0,y-9.0,17.0,18.0,("clip-delete",index))
+                c.hit(345.0,y-9.0,17.0,18.0,("clip-text-delete",clip.text.as_str()))
             }.on_hover_text(crate::tr!("删除这条记录", "Delete item"));
             paint::close(c, 353.5, y, 2.4, theme::GRAY);
             // egui resolves release against the previous frame's rectangles.
-            // A new image can move this row in the very frame of pointer-up.
+            // A new clipboard item can move this row in the very frame of pointer-up.
             let current_click=|response:&egui::Response|response.clicked()
-                && (clip.image.is_none() || response.interact_pointer_pos().is_none_or(|point|response.interact_rect.contains(point)));
+                && response.interact_pointer_pos().is_none_or(|point|response.interact_rect.contains(point));
             if current_click(&delete) { action = Some((index, 2)); }
             else if current_click(&pin) { action = Some((index, 1)); }
             else if current_click(&r) { action = Some((index, 0)); }

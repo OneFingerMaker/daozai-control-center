@@ -19,9 +19,9 @@ impl OpenMode {
     pub const ALL: [Self; 3] = [Self::Hover, Self::Click, Self::Always];
     pub fn label(self) -> &'static str {
         match self {
-            Self::Hover => "悬停展开",
-            Self::Click => "点击展开",
-            Self::Always => "保持展开",
+            Self::Hover => crate::tr!("悬停展开", "Hover to open"),
+            Self::Click => crate::tr!("点击展开", "Click to open"),
+            Self::Always => crate::tr!("保持展开", "Keep open"),
         }
     }
 }
@@ -103,7 +103,7 @@ impl State {
             .config
             .save()
             .err()
-            .map(|e| format!("设置未保存：{e}"))
+            .map(|e| crate::tr!("设置未保存：{e}", "Settings not saved: {e}";))
             .unwrap_or_default();
     }
     pub fn wants_open(&self, hover: bool) -> bool {
