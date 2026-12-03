@@ -2662,6 +2662,17 @@ impl App {
                                 if setting_number(ui,crate::tr!("时间偏移", "Timing Offset"),&mut advance,-5.0,5.0,crate::tr!(" 秒", " sec"),0.1){self.settings.lyric_delay_ms=(-advance*1000.0).round()as i32;}
                                 settings_hint(ui,crate::tr!("歌词和歌声对不上时调整：正数提前，负数延后；默认提前 0.35 秒。", "Use positive values to show lyrics sooner and negative values to delay them. Default: 0.35 seconds sooner."));
                             });
+                            settings_label(ui,crate::tr!("Windows 11 任务栏模式", "Windows 11 taskbar mode"));
+                            settings_card(ui,|ui|{
+                                setting_row(ui,crate::tr!("任务栏音乐", "Taskbar music"),crate::tr!("在岛所在屏幕的任务栏空白显示摘要，悬停播控、点击查看详情；保留原四边岛体", "Show music in free taskbar space on the island's display. Hover for controls or click for details; keep the existing island."),&mut self.settings.taskbar_music);
+                                if self.settings.taskbar_music {
+                                    settings_control_row_right(ui,crate::tr!("显示内容", "Content"),|ui|{
+                                        settings_segmented(ui,&mut self.settings.taskbar_lyrics,&[(true,crate::tr!("歌词优先", "Prefer lyrics")),(false,crate::tr!("音乐摘要", "Track summary"))],98.0);
+                                    });
+                                    settings_hint(ui,self.taskbar_status_hint());
+                                    settings_hint(ui,crate::tr!("空间不足、任务栏收起、锁屏或全屏隐藏时暂时收起；不改变系统任务栏布局。", "Hides when space is unavailable, the taskbar retracts, the screen locks or fullscreen hiding applies. System taskbar layout stays under Windows control."));
+                                }
+                            });
                         });
                     }
                     4=>{

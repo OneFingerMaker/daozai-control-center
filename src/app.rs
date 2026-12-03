@@ -211,6 +211,8 @@ pub enum NotificationSound { Silent, System, Health }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
     Media(Transport),
+    /// Taskbar controls stay bound to the player shown when the click began.
+    MediaFor(Transport,String),
     Open(PathBuf),
     ViewMessenger(Unread),
     #[cfg(windows)]
@@ -994,6 +996,8 @@ pub struct App {
     pub(crate) media: NowPlaying,
     pub(crate) music_artwork: Option<(std::sync::Arc<egui::ColorImage>,egui::TextureHandle)>,
     pub(crate) music_appearance: crate::music_appearance::Appearance,
+    pub taskbar_status: crate::taskbar_geometry::Availability,
+    pub taskbar_visible: bool,
 
     forced_open_until:f64,
     pub settings_open:bool,
@@ -1261,6 +1265,8 @@ impl App {
             media: NowPlaying::default(),
             music_artwork: None,
             music_appearance: Default::default(),
+            taskbar_status: crate::taskbar_geometry::Availability::Unavailable,
+            taskbar_visible: false,
             #[cfg(feature="sdk-js")]
             settings_plugin:None,
             forced_open_until:0.0, settings_open:false, settings_window:std::sync::Arc::new(std::sync::Mutex::new(crate::settings_window::State::load())), displays:Vec::new(), browser_at_top:false, browser_minimal_active:false, glass_tint:0.0, fluid:Default::default(), fluid_origin:Pos2::ZERO, fluid_art:None, fluid_title:String::new(), screen:None, horizontal_width:WIN_W, settings_focus_requested:false, settings_tab:0, settings_category:0, messenger_statuses:Default::default(), notification_apps:model::NotificationApps::load(), subpage:None, task_dialog:None,
@@ -2345,7 +2351,7 @@ impl App {
     /// 外壳据此调整音乐采样频率：看着音乐页时最快，收起显示歌词次之，其余只需跟上歌名和播放状态。
     pub fn media_poll_interval(&self)->std::time::Duration {
         if self.open && self.page==MUSIC_PAGE {crate::smtc::POLL_FAST}
-        else if self.island_lyrics_active() && !self.open {crate::smtc::POLL_LYRICS}
+        else if self.island_lyrics_active() && !self.open || self.taskbar_visible && self.taskbar_lyrics_requested() && self.media.playing {crate::smtc::POLL_LYRICS}
         else {crate::smtc::POLL_BACKGROUND}
     }
 
@@ -2372,7 +2378,12 @@ impl App {
     }
 
     pub(crate) fn island_lyric(&self) -> Option<(usize,&str)> {
-        if !self.island_lyrics_active() || self.music_lyrics_limited(){return None;}
+        if !self.island_lyrics_active(){return None;}
+        self.current_music_lyric()
+    }
+
+    pub(crate) fn current_music_lyric(&self) -> Option<(usize,&str)> {
+        if self.music_lyrics_limited(){return None;}
         if !lyric_key_matches(&self.ly.key,&self.media) {return None;}
         let lyrics=self.ly.lyrics.as_ref().filter(|lyrics|lyrics.synced)?;
         let index=lyrics.index_at(self.lyric_position())?;
@@ -5232,7 +5243,7 @@ impl App {
 
     fn poll_lyrics(&mut self) {
         if !self.media.is_music(){self.ly=LyricsState::default();return;}
-        if !self.show_lyrics && !self.settings.island_lyrics {self.ly=LyricsState::default();return;}
+        if !self.show_lyrics && !self.settings.island_lyrics && !(self.taskbar_visible && self.taskbar_lyrics_requested()) {self.ly=LyricsState::default();return;}
         let np = &self.media;
         if np.title.is_empty(){self.ly=LyricsState::default();return;}
         let key = format!("{}|{}|{:.0}", np.title, np.artist, np.duration);

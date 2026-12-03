@@ -84,6 +84,11 @@ mod weather_source_ui;
 mod qweather;
 mod pages;
 mod music_appearance;
+pub mod taskbar_geometry;
+pub mod taskbar_music;
+mod taskbar_app;
+#[cfg(windows)]
+pub mod taskbar_native;
 mod control_center;
 mod control_metrics;
 pub mod system_controls;

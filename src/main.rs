@@ -86,6 +86,8 @@ struct Shell {
     backdrop: Option<daozai::backdrop::Sampler>,
     #[cfg(windows)]
     native: Option<daozai::native::Window>,
+    #[cfg(windows)]
+    taskbar: Option<daozai::taskbar_native::Service>,
     #[cfg(all(windows, feature = "sdk-material"))]
     material: Option<daozai::material::Runtime>,
     #[cfg(all(windows, feature = "sdk-js", feature = "sdk-material"))]
@@ -127,6 +129,43 @@ struct Shell {
 fn module_off() -> &'static str { daozai::tr!("该功能已在「页面管理」中关闭", "This feature is disabled in Pages") }
 
 impl Shell {
+    fn submit_media(&mut self,ctx:&egui::Context,t:smtc::Transport,source:String) {
+        if !self.app.module_on(app::MUSIC_PAGE) {return;}
+        self.media_fast_until=Some(Instant::now()+Duration::from_secs(3));self.media_enabled.set_interval(smtc::POLL_FAST);
+        let message=if source.eq_ignore_ascii_case("cloudmusic.exe"){daozai::tr!("网易云暂未适配进度跳转，请在客户端调整", "Seek in the NetEase Cloud Music app")}
+            else if source.eq_ignore_ascii_case("bodian_pc.exe"){daozai::tr!("波点音乐暂未适配进度跳转，请在客户端调整", "Seek in the BoDian Music app")}
+            else if source.eq_ignore_ascii_case("kwmusic.exe"){daozai::tr!("酷我音乐暂未适配进度跳转，请在客户端调整", "Seek in the Kuwo Music app")}
+            else{daozai::tr!("播放器未完成跳转，请打开客户端后重试", "Could not seek. Open your music app and try again.")};
+        if self.media_control.is_none(){self.media_control=smtc::ControlWorker::start(ctx.clone());}
+        match self.media_control.as_ref().ok_or(()).and_then(|worker|worker.submit(t,source)){
+            Ok(Some(rx))=>self.seek_rx=Some((message,rx)),Ok(None)=>{},Err(())=>self.app.say(daozai::tr!("播放器正在响应，请稍后重试", "The music app is busy. Try again shortly.")),
+        }
+    }
+
+    #[cfg(windows)]
+    fn update_taskbar(&mut self,ctx:&egui::Context,env:&Env,cmds:&mut Vec<Cmd>) {
+        if !self.app.settings.taskbar_music || !self.app.module_on(app::MUSIC_PAGE) || daozai::resources::GUARD.tripped() {
+            self.taskbar=None;
+            self.app.taskbar_visible=false;
+            self.app.taskbar_status=daozai::taskbar_geometry::Availability::Unavailable;
+            return;
+        }
+        let snapshot=self.app.taskbar_snapshot(env);
+        let visible=snapshot.visible;
+        let service=self.taskbar.get_or_insert_with(||daozai::taskbar_native::Service::start(ctx.clone()));
+        service.update(snapshot);
+        self.app.taskbar_status=service.status();
+        self.app.taskbar_visible=visible && matches!(self.app.taskbar_status,daozai::taskbar_geometry::Availability::Ready(_));
+        while let Some(event)=service.try_recv() {
+            if let Some(command)=self.app.taskbar_action(event.action,&event.source,&event.title,env) {cmds.push(command);}
+            // The action runs after this frame's island drawing; show details on the next frame.
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+        }
+        if self.app.taskbar_visible && self.app.settings.taskbar_lyrics && env.media.playing {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+    }
+
     /// 按模块开关启停后台服务：关闭的模块不保留任何线程，重新开启时从头对齐配置。
     fn reconcile_modules(&mut self,ctx:&egui::Context){
         let mail_on=self.app.module_on(app::MAIL_PAGE);
@@ -425,6 +464,8 @@ impl Shell {
             #[cfg(windows)] backdrop:None,
             #[cfg(windows)]
             native,
+            #[cfg(windows)]
+            taskbar:None,
             #[cfg(all(windows, feature = "sdk-material"))]
             material,
             #[cfg(all(windows, feature = "sdk-js", feature = "sdk-material"))]
@@ -1031,7 +1072,7 @@ impl eframe::App for Shell {
         let mut readback_trace = ([0_usize; 2], Duration::ZERO, false);
         #[cfg(windows)]
         let mut window_timings=None;
-        #[cfg(all(windows, feature = "sdk-material"))]
+        #[cfg(windows)]
         let mut out = out;
         #[cfg(windows)]
         // 页面自己驱动的动画（天气日出日落、性能详情、翻页后的页面缓动）靠 egui 立即重绘推进，
@@ -1190,20 +1231,16 @@ impl eframe::App for Shell {
                 }
             }
         }
+        #[cfg(windows)]
+        self.update_taskbar(ctx,&env,&mut out.cmds);
         for cmd in out.cmds {
             match cmd {
                 Cmd::Media(t) => {
-                    if !self.app.module_on(app::MUSIC_PAGE) {continue;}
-                    self.media_fast_until=Some(Instant::now()+Duration::from_secs(3));self.media_enabled.set_interval(smtc::POLL_FAST);
                     let source=self.media.lock().map(|media|media.source.clone()).unwrap_or_default();
-                    let message=if source.eq_ignore_ascii_case("cloudmusic.exe"){daozai::tr!("网易云暂未适配进度跳转，请在客户端调整", "Seek in the NetEase Cloud Music app")}
-                        else if source.eq_ignore_ascii_case("bodian_pc.exe"){daozai::tr!("波点音乐暂未适配进度跳转，请在客户端调整", "Seek in the BoDian Music app")}
-                        else if source.eq_ignore_ascii_case("kwmusic.exe"){daozai::tr!("酷我音乐暂未适配进度跳转，请在客户端调整", "Seek in the Kuwo Music app")}
-                        else{daozai::tr!("播放器未完成跳转，请打开客户端后重试", "Could not seek. Open your music app and try again.")};
-                    if self.media_control.is_none(){self.media_control=smtc::ControlWorker::start(ctx.clone());}
-                    match self.media_control.as_ref().ok_or(()).and_then(|worker|worker.submit(t,source)){
-                        Ok(Some(rx))=>self.seek_rx=Some((message,rx)),Ok(None)=>{},Err(())=>self.app.say(daozai::tr!("播放器正在响应，请稍后重试", "The music app is busy. Try again shortly.")),
-                    }
+                    self.submit_media(ctx,t,source);
+                }
+                Cmd::MediaFor(t,source) => {
+                    if self.media.lock().is_ok_and(|media|media.source==source) {self.submit_media(ctx,t,source);}
                 }
                 Cmd::MusicVolume(command,source)=>{
                     if !self.app.module_on(app::MUSIC_PAGE) {continue;}
