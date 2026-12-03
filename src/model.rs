@@ -1401,23 +1401,39 @@ mod tests {
     }
 }
 
-/// 仅保存应用标识与开关，不保存通知内容。
+/// 仅保存应用标识、接收开关与正文隐私偏好，不保存通知内容。
 #[derive(Clone,Debug,Default)]
-pub struct NotificationApps {pub items:Vec<(String,String,bool)>}
+pub struct NotificationApps {
+    pub items:Vec<(String,String,bool)>,
+    hidden_previews:std::collections::BTreeSet<String>,
+}
 impl NotificationApps {
     pub fn load()->Self {
         let path=config_dir().join("notification-apps.json");
         let Ok(raw)=fs::read(path) else{return Self::default()};
         let Ok(json)=serde_json::from_slice::<serde_json::Value>(&raw) else{return Self::default()};
-        let items=json.as_array().into_iter().flatten().filter_map(|a|Some((a.get("id")?.as_str()?.to_owned(),a.get("name")?.as_str()?.to_owned(),a.get("enabled")?.as_bool()?))).collect();Self{items}
+        let mut apps=Self::default();
+        for item in json.as_array().into_iter().flatten() {
+            let (Some(id),Some(name),Some(enabled))=(item.get("id").and_then(|v|v.as_str()),item.get("name").and_then(|v|v.as_str()),item.get("enabled").and_then(|v|v.as_bool())) else{continue;};
+            apps.items.push((id.to_owned(),name.to_owned(),enabled));
+            // 旧配置没有此字段时沿用全局正文开关。
+            if item.get("hide_preview").and_then(|v|v.as_bool()).unwrap_or(false){apps.hidden_previews.insert(id.to_owned());}
+        }
+        apps
     }
     pub fn save(&self){
-        let list:Vec<_>=self.items.iter().map(|(id,name,enabled)|serde_json::json!({"id":id,"name":name,"enabled":enabled})).collect();
+        let list:Vec<_>=self.items.iter().map(|(id,name,enabled)|serde_json::json!({"id":id,"name":name,"enabled":enabled,"hide_preview":self.hide_preview(id)})).collect();
         let path=config_dir().join("notification-apps.json");if let Some(parent)=path.parent(){let _=fs::create_dir_all(parent);}if let Ok(data)=serde_json::to_vec(&list){let _=atomic_write(&path,&data);}
     }
     pub fn observe(&mut self,id:&str,name:&str)->bool{
         if let Some(item)=self.items.iter().find(|a|a.0==id){return item.2;}
         let enabled=true;
         self.items.push((id.to_string(),name.to_string(),enabled));self.save();enabled
+    }
+    pub fn hide_preview(&self,id:&str)->bool{self.hidden_previews.contains(id)}
+    /// 正文偏好独立于接收状态，修改它不能重新启用已关闭的应用。
+    pub(crate) fn set_hide_preview(&mut self,id:&str,hide:bool)->bool{
+        if !self.items.iter().any(|item|item.0==id){return false;}
+        if hide{self.hidden_previews.insert(id.to_owned())}else{self.hidden_previews.remove(id)}
     }
 }

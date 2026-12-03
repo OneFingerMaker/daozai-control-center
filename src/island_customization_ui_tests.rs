@@ -34,6 +34,88 @@ fn text_position(output: &egui::FullOutput, label: &str) -> Pos2 {
     }).unwrap_or_else(|| panic!("Missing visible setting: {label}"))
 }
 
+fn click_setting(h: &mut H, size: Vec2, label: &str) {
+    let output=settings_frame(h,size,vec![]);
+    let position=text_position(&output,label);
+    for pressed in [true,false] {
+        settings_frame(h,size,vec![
+            egui::Event::PointerMoved(position),
+            egui::Event::PointerButton{pos:position,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()},
+        ]);
+    }
+}
+
+#[test]
+fn appearance_interaction_modes_persist_from_native_settings() {
+    use crate::island_interaction::{Config,OpenMode};
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    h.app.settings_tab=crate::extras::SETTINGS_TAB_APPEARANCE;
+    h.app.open_settings();
+    h.app.interaction.config.liquid_drag=false;
+    h.app.interaction.config.press_feedback=false;
+    h.app.interaction.save();
+    let pages=h.app.settings.visible_pages;
+    let order=h.app.settings.page_order;
+    let size=egui::vec2(600.0,450.0);
+    for _ in 0..3 {settings_frame(&mut h,size,vec![]);}
+    for mode in [OpenMode::Click,OpenMode::Always,OpenMode::Hover] {
+        click_setting(&mut h,size,mode.label());
+        assert_eq!(h.app.interaction.config.mode,mode);
+        let saved:Config=serde_json::from_slice(&std::fs::read(crate::model::config_dir().join("island-interaction.json")).unwrap()).unwrap();
+        assert_eq!(saved.mode,mode);
+        assert!(!saved.liquid_drag && !saved.press_feedback,"Changing a mode preserves motion preferences");
+    }
+
+    h.app.interaction.pause();
+    for _ in 0..3 {settings_frame(&mut h,size,vec![]);}
+    assert!(h.app.interaction.paused,"Rendering settings must not resume a paused island");
+    click_setting(&mut h,size,OpenMode::Hover.label());
+    assert!(h.app.interaction.paused,"Clicking the selected mode keeps the explicit pause");
+    click_setting(&mut h,size,"恢复展开");
+    assert!(h.app.open && !h.app.interaction.paused);
+    click_setting(&mut h,size,"暂停展开");
+    assert!(!h.app.open && h.app.interaction.paused);
+    h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);
+    assert!(!h.app.open,"Pause clears the temporary open period from the Resume action");
+    assert_eq!(h.app.settings.visible_pages,pages);
+    assert_eq!(h.app.settings.page_order,order);
+    let restarted=App::new(&egui::Context::default(),Options{fetch_lyrics:false,pet_idle:1e9});
+    assert_eq!(restarted.interaction.config.mode,OpenMode::Hover);
+    assert!(!restarted.interaction.config.liquid_drag && !restarted.interaction.config.press_feedback);
+}
+
+#[test]
+fn appearance_interaction_controls_fit_minimum_settings_size_in_both_languages() {
+    use crate::locale::Language;
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    for language in [Language::Chinese,Language::English] {
+        let mut h=H::new();
+        crate::locale::set(language);
+        h.app.settings.language=language;
+        h.app.settings_tab=crate::extras::SETTINGS_TAB_APPEARANCE;
+        h.app.open_settings();
+        let size=egui::vec2(600.0,450.0);
+        for _ in 0..3 {settings_frame(&mut h,size,vec![]);}
+        let output=settings_frame(&mut h,size,vec![]);
+        let labels=if language==Language::English {
+            ["Island Interaction","Hover to open","Click to open","Keep open","Pause opening","Advanced"]
+        } else {
+            ["灵动交互","悬停展开","点击展开","保持展开","暂停展开","高级"]
+        };
+        for label in labels {
+            assert!(output.shapes.iter().any(|shape|match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text()==label=>{
+                    let rect=text.visual_bounding_rect();
+                    rect.left()>180.0 && rect.right()<=600.0 && shape.clip_rect.contains_rect(rect)
+                }
+                _=>false,
+            }),"{language:?} interaction setting must remain fully visible: {label}");
+        }
+    }
+    crate::locale::set(Language::Chinese);
+}
+
 #[test]
 fn retired_modules_stay_unavailable_after_loading_legacy_settings() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -207,6 +289,11 @@ fn appearance_reset_restores_frosted_glass_and_keeps_page_order() {
     h.app.settings.glass_blur=false;
     h.app.settings.page_order.swap(0,11);
     let order=h.app.settings.page_order;
+    h.app.interaction.set_mode(crate::island_interaction::OpenMode::Click,false);
+    h.app.interaction.config.liquid_drag=false;
+    h.app.interaction.config.press_feedback=false;
+    h.app.interaction.save();
+    h.app.interaction.pause();
     h.app.settings_tab=crate::extras::SETTINGS_TAB_APPEARANCE;
     h.app.open_settings();
     let size=egui::vec2(690.0,1000.0);
@@ -223,6 +310,9 @@ fn appearance_reset_restores_frosted_glass_and_keeps_page_order() {
     assert_eq!(saved.accent_color,None);
     assert_eq!(saved.glass_opacity,55);
     assert_eq!(saved.page_order,order);
+    assert!(h.app.interaction.paused,"Reset Appearance must preserve an explicit pause");
+    assert_eq!(h.app.interaction.config.mode,crate::island_interaction::OpenMode::Click);
+    assert!(!h.app.interaction.config.liquid_drag && !h.app.interaction.config.press_feedback);
 }
 
 #[test]
