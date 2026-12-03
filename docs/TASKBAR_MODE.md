@@ -1,6 +1,6 @@
 # Windows 11 任务栏音乐模式
 
-本页对应功能已合入 `main`，纳入本次获准构建的 `v0.6.75` 测试版；实际下载资产与 Windows 构建结果以[发布页](https://github.com/OneFingerMaker/daozai-control-center/releases)为准。
+本页对应功能已包含于 [Windows 测试版 v0.6.75（#9.1）](https://github.com/OneFingerMaker/daozai-control-center/releases/tag/windows-test-9-1)。Windows 自动检查与包校验已通过；任务栏 UIA、自动隐藏、多屏 DPI、焦点及跨应用交互仍需用户设备验收。
 
 ## 使用
 

@@ -2,14 +2,16 @@
 
 本文件记录控制中心分支版本，并保留上游岛仔的更新历史。控制中心二次开发的已发布测试版与未发布改动见[本分支发布说明](docs/RELEASE_NOTES.md)，使用方法见[功能与使用说明](docs/USAGE.md)。
 
-## v0.6.75 — 2026-12-03（Windows 测试版）
+## v0.6.75 — 2026-12-03（Windows 测试版 #9.1）
+
+[下载安装](https://github.com/OneFingerMaker/daozai-control-center/releases/tag/windows-test-9-1) · [源码 5a07bcf](https://github.com/OneFingerMaker/daozai-control-center/commit/5a07bcfad1216a80549e7c1993a12e26296e6a6a) · [构建与验证记录](https://github.com/OneFingerMaker/daozai-control-center/actions/runs/47059599594)
 
 - 合入已验收的功能总览、展开交互设置和按应用控制的通知隐私。
 - 新增通知中心、来源筛选、系统通知验证码主动复制与岛内勿扰。
 - 优化音乐卡片与公共卡片层次，支持可选专辑封面取色。
 - 新增默认关闭的 Windows 11 任务栏音乐模式：歌词／摘要、悬停播控及点击原音乐详情，保留四边停靠和原有功能。
 - 任务栏使用独立非激活窗口，按可识别空白定位，并同步隐藏及截图保护偏好；真实系统行为仍需用户设备验收。
-- 本次已获授权从 main 构建发布；下载资产和实际 Windows 验证记录见[发布说明](docs/RELEASE_NOTES.md)。
+- Windows 全目标测试、安装升级卸载、诊断及包校验通过；下载后的安装版和 ZIP 校验及构建来源核对通过。详细记录与设备验收边界见[发布说明](docs/RELEASE_NOTES.md)。
 
 ## v0.6.74 — 2026-12-03（Windows 测试版 #8.1）
 

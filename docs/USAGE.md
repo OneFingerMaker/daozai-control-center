@@ -1,6 +1,6 @@
 # 使用指南
 
-本页对应功能已合入 `main`，纳入本次获准构建的 `v0.6.75` 测试版；实际下载资产与 Windows 构建结果以[发布页](https://github.com/OneFingerMaker/daozai-control-center/releases)为准。
+本页对应功能已包含于 [Windows 测试版 v0.6.75（#9.1）](https://github.com/OneFingerMaker/daozai-control-center/releases/tag/windows-test-9-1)。Windows 自动检查与包校验已通过；任务栏 UIA、自动隐藏、多屏 DPI、焦点及跨应用交互仍需用户设备验收。
 
 本项目基于上游 v0.6.73。工作台、图片编辑与后台任务、液态交互、图片剪贴板、自选行情、系统内存优化、帧率设置、页面排序与磨砂配色自 v0.6.74 起提供；本次增加功能总览、应用通知隐私、通知中心、音乐卡片与可选任务栏模式。下载前查看[本分支发布说明](RELEASE_NOTES.md)核对批次及验证边界；其余后续设想单独列在[功能建议](PRODUCT_DIRECTIONS.md)。
 
