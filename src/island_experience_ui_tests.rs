@@ -158,6 +158,95 @@ fn extras_routes_return_to_workbench_without_renumbering_existing_pages() {
 }
 
 #[test]
+fn english_extras_navigation_translates_visible_controls_and_keeps_labels_inside_buttons() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = quiet_harness();
+    h.app.settings.language = crate::locale::Language::English;
+    crate::locale::set(crate::locale::Language::English);
+
+    let labels = |h: &H, expected: &[&str]| {
+        for label in expected {
+            let shape = h.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == *label => Some((shape, text)),
+                _ => None,
+            }).unwrap_or_else(|| panic!("missing English label: {label}"));
+            assert!(shape.0.clip_rect.expand(1.0).contains_rect(shape.1.visual_bounding_rect()),
+                "English label is clipped: {label}");
+        }
+    };
+    let button_label = |h: &H, id: Id, label: &str| {
+        let response = h.ctx.read_response(id).expect("expected translated control");
+        let bounds = h.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == label => Some(text.visual_bounding_rect()),
+            _ => None,
+        }).unwrap_or_else(|| panic!("missing English button label: {label}"));
+        assert!(response.rect.expand(1.0).contains_rect(bounds),
+            "English label escapes its button: {label}: {bounds:?}, {:?}", response.rect);
+    };
+
+    h.app.show_workbench();
+    settle(&mut h, Some(H::local(200.0, 60.0)), 80);
+    labels(&h, &["Workbench", "More tools"]);
+    button_label(&h, Id::new(("card", true, "island-extras-entry")), "More tools");
+    control(&mut h, "island-extras-entry");
+    settle(&mut h, Some(H::local(200.0, 60.0)), 60);
+    labels(&h, &["More tools", "Island interaction", "Clipboard history", "Market watch"]);
+    super::image_task_ui_tests::optional_preview(&h, "island-more-tools-english", None);
+
+    control(&mut h, "extras-interaction");
+    settle(&mut h, Some(H::local(200.0, 60.0)), 60);
+    labels(&h, &["Interaction", "Open mode", "• Hover to open", "Click to open",
+        "Keep open", "Liquid drag", "Press feedback", "On", "Theme"]);
+    let text_bounds = |label: &str| {
+        h.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == label => Some(text.visual_bounding_rect()),
+            _ => None,
+        }).unwrap_or_else(|| panic!("missing header label: {label}"))
+    };
+    let title = text_bounds("Interaction");
+    for header_label in ["12月3日 周四", "09:41"] {
+        let bounds = text_bounds(header_label);
+        assert!(!title.intersects(bounds),
+            "interaction title overlaps header {header_label}: {title:?}, {bounds:?}");
+    }
+    for (index, label) in ["• Hover to open", "Click to open", "Keep open"].into_iter().enumerate() {
+        button_label(&h, Id::new(("card", true, ("island-mode", index))), label);
+    }
+    super::image_task_ui_tests::optional_preview(&h, "island-interaction-english", None);
+
+    control(&mut h, "control-center-back");
+    assert_eq!(h.app.controls.view, View::Extras);
+    control(&mut h, "extras-market");
+    settle(&mut h, Some(H::local(200.0, 60.0)), 60);
+    labels(&h, &["Market watch", "Add symbol", "Auto refresh · Off", "Refresh quotes",
+        "Remove symbol", "Read only · No trading"]);
+    for (id, label) in [("market-add", "Add symbol"), ("market-auto", "Auto refresh · Off"),
+        ("market-refresh", "Refresh quotes"), ("market-remove", "Remove symbol")] {
+        button_label(&h, Id::new(("card", true, id)), label);
+    }
+    assert!(!h.app.market.busy(), "English navigation cannot start a market request");
+    super::image_task_ui_tests::optional_preview(&h, "market-empty-english", None);
+    control(&mut h, "control-center-back");
+    control(&mut h, "control-center-back");
+    assert_eq!(h.app.controls.view, View::Workbench);
+
+    h.app.interaction.config.mode = OpenMode::Click;
+    for dock in Dock::ALL {
+        h.app.settings.dock = dock;
+        h.app.interaction.pause();
+        h.app.collapse_for_capture();
+        settle(&mut h, None, 100);
+        labels(&h, &["Show"]);
+        button_label(&h, handle(&h).id, "Show");
+        h.app.interaction.paused = false;
+        settle(&mut h, None, 3);
+        labels(&h, &["Open"]);
+        button_label(&h, handle(&h).id, "Open");
+    }
+    crate::locale::set(crate::locale::Language::Chinese);
+}
+
+#[test]
 fn click_mode_pass_by_stays_closed_and_real_handle_opens_on_every_dock() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     for dock in Dock::ALL {

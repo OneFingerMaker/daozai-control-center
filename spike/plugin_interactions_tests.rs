@@ -509,6 +509,7 @@ function action({action}) {
     Ok(())
 }
 
+#[cfg(windows)]
 #[test]
 fn host_actions_validate_links_and_dispatch_without_running_script() -> Result<()> {
     let fixture = Fixture::new()?;

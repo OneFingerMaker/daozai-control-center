@@ -94,12 +94,19 @@ pub fn decode_png(bytes: &[u8]) -> Result<RgbaImage, String> {
     limits.max_alloc = Some(64 * 1024 * 1024);
     limits.max_image_width = Some(16_384);
     limits.max_image_height = Some(16_384);
-    reader.limits(limits);
-    let decoder = reader
+    reader.limits(limits.clone());
+    let mut decoder = reader
         .into_decoder()
         .map_err(|_| "剪贴板 PNG 无法解码".to_owned())?;
     let (width, height) = decoder.dimensions();
     dimensions(width, height)?;
+    // into_decoder does not reserve the output buffer like ImageReader::decode does.
+    limits
+        .reserve(decoder.total_bytes())
+        .map_err(|_| "剪贴板 PNG 解码超出内存限制".to_owned())?;
+    decoder
+        .set_limits(limits)
+        .map_err(|_| "剪贴板 PNG 解码超出内存限制".to_owned())?;
     DynamicImage::from_decoder(decoder)
         .map(DynamicImage::into_rgba8)
         .map_err(|_| "剪贴板 PNG 无法解码".into())
@@ -291,6 +298,53 @@ pub fn delete_owned(root: &Path, image: &Image) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipboard_png_decode_budget_counts_sixteen_bit_output_before_conversion() {
+        use std::io::Write;
+
+        fn png(width: u32, height: u32) -> Vec<u8> {
+            fn chunk(bytes: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+                bytes.extend_from_slice(&(data.len() as u32).to_be_bytes());
+                bytes.extend_from_slice(kind);
+                bytes.extend_from_slice(data);
+                let mut crc = flate2::Crc::new();
+                crc.update(kind);
+                crc.update(data);
+                bytes.extend_from_slice(&crc.sum().to_be_bytes());
+            }
+
+            let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+            let mut header = Vec::new();
+            header.extend_from_slice(&width.to_be_bytes());
+            header.extend_from_slice(&height.to_be_bytes());
+            header.extend_from_slice(&[16, 6, 0, 0, 0]); // RGBA16, standard compression/filtering.
+            chunk(&mut bytes, b"IHDR", &header);
+            let mut compressed = flate2::write::ZlibEncoder::new(
+                Vec::new(),
+                flate2::Compression::fast(),
+            );
+            // Stream zero scanlines so building the fixture needs only one row of pixels.
+            let row = vec![0; width as usize * 8 + 1];
+            for _ in 0..height {
+                compressed.write_all(&row).unwrap();
+            }
+            chunk(&mut bytes, b"IDAT", &compressed.finish().unwrap());
+            chunk(&mut bytes, b"IEND", &[]);
+            bytes
+        }
+
+        assert_eq!(decode_png(&png(8, 4)).unwrap().dimensions(), (8, 4));
+        let bytes = png(4096, 2049);
+        assert!(bytes.len() < MAX_ENCODED_BYTES as usize);
+        assert!(4096_u64 * 2049 < MAX_PIXELS);
+        assert!(4096_u64 * 2049 * 8 > 64 * 1024 * 1024);
+        assert!(
+            decode_png(&bytes).is_err(),
+            "an RGBA16 decoder buffer above 64 MiB must be rejected before conversion to RGBA8"
+        );
+    }
+
     #[test]
     fn clipboard_images_decode_dib_padding_direction_and_explicit_alpha() {
         let mut dib = vec![0; 48];

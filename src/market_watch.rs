@@ -20,7 +20,6 @@ const REFRESH: Duration = Duration::from_secs(60);
 const MAX_SYMBOLS: usize = 12;
 const MAX_BODY: usize = 1024 * 1024;
 const MAX_POINTS: usize = 1500;
-const SOURCE: &str = "腾讯公开行情 · 可能延时";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -58,7 +57,7 @@ impl Config {
 pub(crate) fn normalize_symbol(raw: &str) -> Result<String, String> {
     let raw = raw.trim();
     if raw.len() < 1 || raw.len() > 24 || !raw.is_ascii() {
-        return Err("请输入 sh600519、sz000001 或 AAPL 一类代码".into());
+        return Err(crate::tr!("请输入 sh600519、sz000001 或 AAPL 一类代码", "Enter a code such as sh600519, sz000001 or AAPL").into());
     }
     let lower = raw.to_ascii_lowercase();
     if (lower.starts_with("sh") || lower.starts_with("sz"))
@@ -68,7 +67,7 @@ pub(crate) fn normalize_symbol(raw: &str) -> Result<String, String> {
         if number.len() == 6 && number.bytes().all(|b| b.is_ascii_digit()) {
             return Ok(format!("{prefix}{number}"));
         }
-        return Err("沪深代码须含 sh/sz 和六位数字，例如 sh600519".into());
+        return Err(crate::tr!("沪深代码须含 sh/sz 和六位数字，例如 sh600519", "China stock codes need sh/sz and six digits, such as sh600519").into());
     }
     let ticker = if raw.starts_with("us") && raw[2..].bytes().any(|b| b.is_ascii_uppercase()) {
         &raw[2..]
@@ -81,7 +80,6 @@ pub(crate) fn normalize_symbol(raw: &str) -> Result<String, String> {
     let ticker = upper
         .strip_suffix(".OQ")
         .or_else(|| upper.strip_suffix(".N"))
-        .or_else(|| upper.strip_suffix(".A"))
         .unwrap_or(&upper);
     if ticker.is_empty()
         || ticker.len() > 16
@@ -92,7 +90,7 @@ pub(crate) fn normalize_symbol(raw: &str) -> Result<String, String> {
         || ticker.ends_with(['.', '-'])
         || ticker.contains("..")
     {
-        return Err("美股请输入字母代码，例如 AAPL；沪深股票需带 sh/sz 前缀".into());
+        return Err(crate::tr!("美股请输入字母代码，例如 AAPL；沪深股票需带 sh/sz 前缀", "Use a US ticker such as AAPL; China stock codes need sh/sz").into());
     }
     Ok(format!("us{ticker}"))
 }
@@ -155,17 +153,25 @@ impl Quote {
     }
     pub(crate) fn freshness(&self, now: i64) -> &'static str {
         if now < self.fetched_at.saturating_sub(60) || now.saturating_sub(self.fetched_at) > 180 {
-            "缓存"
+            crate::tr!("缓存", "Cached")
         } else if self.market_status.contains("交易中")
             && self
                 .source_utc
                 .is_some_and(|at| now.saturating_sub(at) > 15 * 60)
         {
-            "行情时间较早"
+            crate::tr!("行情时间较早", "Older quote")
         } else if self.delayed {
-            "延时行情"
+            crate::tr!("延时行情", "Delayed quote")
         } else {
-            "最近获取"
+            crate::tr!("最近获取", "Just fetched")
+        }
+    }
+
+    pub(crate) fn market_status_label(&self) -> &str {
+        match self.market_status.as_str() {
+            "交易中" => crate::tr!("交易中", "Trading"),
+            "交易状态未提供" => crate::tr!("交易状态未提供", "Status unavailable"),
+            status => status,
         }
     }
 }
@@ -264,17 +270,17 @@ impl State {
     fn save_to(&mut self, path: &Path) {
         let result = (|| {
             if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).map_err(|_| "无法创建行情设置目录")?;
+                std::fs::create_dir_all(parent).map_err(|_| crate::tr!("无法创建行情设置目录", "Could not create the quote settings folder"))?;
             }
             let bytes = serde_json::to_vec_pretty(&Saved {
                 config: self.config.clone(),
                 quotes: self.quotes.clone(),
             })
-            .map_err(|_| "无法保存行情设置")?;
+            .map_err(|_| crate::tr!("无法保存行情设置", "Could not save quote settings"))?;
             // Config and the last real observations are one snapshot. A failed
             // write is reported and never replaces the visible data with zeroes.
             crate::model::atomic_write(path, &bytes)
-                .map_err(|_| "行情设置未能写入磁盘，保留原有设置")
+                .map_err(|_| crate::tr!("行情设置未能写入磁盘，保留原有设置", "Quote settings could not be saved; previous settings kept"))
         })();
         self.save_error = result.err().map(|error: &str| error.to_owned());
     }
@@ -284,7 +290,7 @@ impl State {
             (
                 market_error.map_or_else(
                     || error.clone(),
-                    |market| format!("{error}；行情：{market}"),
+                    |market| crate::tr!("{error}；行情：{market}", "{error}; quotes: {market}";),
                 ),
                 true,
             )
@@ -313,7 +319,7 @@ impl State {
             Ok(code) => {
                 if !self.config.symbols.contains(&code) && self.config.symbols.len() >= MAX_SYMBOLS
                 {
-                    self.message = format!("最多保存 {MAX_SYMBOLS} 个自选代码");
+                    self.message = crate::tr!("最多保存 {MAX_SYMBOLS} 个自选代码", "Save up to {MAX_SYMBOLS} symbols";);
                     return;
                 }
                 if !self.config.symbols.contains(&code) {
@@ -322,7 +328,7 @@ impl State {
                 }
                 self.config.selected = code;
                 self.input.clear();
-                self.message = "代码已加入；行情由源站验证，点击刷新获取".into();
+                self.message = crate::tr!("代码已加入；行情由源站验证，点击刷新获取", "Symbol added; refresh to verify and fetch quotes").into();
                 self.save();
             }
         }
@@ -334,7 +340,7 @@ impl State {
         self.errors.remove(&code);
         self.config.normalize();
         self.invalidate();
-        self.message = "已移除自选代码".into();
+        self.message = crate::tr!("已移除自选代码", "Symbol removed").into();
         self.save();
     }
     pub(crate) fn toggle_automatic(&mut self) {
@@ -349,7 +355,7 @@ impl State {
             return;
         }
         if self.config.symbols.is_empty() {
-            self.message = "先添加一个自选代码".into();
+            self.message = crate::tr!("先添加一个自选代码", "Add a symbol first").into();
             return;
         }
         let codes = self.config.symbols.clone();
@@ -368,9 +374,9 @@ impl State {
             Ok(_) => {
                 self.last_attempt = Some(Instant::now());
                 self.job = Some(Job { cancel, receiver });
-                self.message = "正在获取公开行情…".into();
+                self.message = crate::tr!("正在获取公开行情…", "Fetching public quotes…").into();
             }
-            Err(_) => self.message = "无法启动行情读取，请稍后重试".into(),
+            Err(_) => self.message = crate::tr!("无法启动行情读取，请稍后重试", "Could not start fetching quotes; try again shortly").into(),
         }
     }
     fn apply(&mut self, batch: Batch) {
@@ -394,9 +400,9 @@ impl State {
             }
         }
         self.message = if failures == 0 {
-            "行情已获取；请以源站时间为准".into()
+            crate::tr!("行情已获取；请以源站时间为准", "Quotes fetched; check the source time").into()
         } else {
-            format!("{failures} 个代码读取失败，保留最近真实数据")
+            crate::tr!("{failures} 个代码读取失败，保留最近真实数据", "{failures} symbols failed; last real quotes kept";)
         };
         self.save();
     }
@@ -417,7 +423,7 @@ impl State {
             self.job = None;
             match result {
                 Ok(batch) => self.apply(batch),
-                Err(()) if visible => self.message = "行情读取意外结束；可稍后重试".into(),
+                Err(()) if visible => self.message = crate::tr!("行情读取意外结束；可稍后重试", "Quote fetch ended unexpectedly; try again shortly").into(),
                 _ => {}
             }
         }
@@ -433,7 +439,7 @@ impl State {
         }
     }
     pub(crate) fn source_label(&self) -> &'static str {
-        SOURCE
+        crate::tr!("腾讯公开行情 · 可能延时", "Tencent public quotes · May be delayed")
     }
 }
 
@@ -444,7 +450,7 @@ fn field<'a>(fields: &'a [Value], index: usize) -> Result<&'a str, String> {
     fields
         .get(index)
         .and_then(Value::as_str)
-        .ok_or_else(|| "行情字段缺失".into())
+        .ok_or_else(|| crate::tr!("行情字段缺失", "Quote fields are missing").into())
 }
 fn market_prefix(code: &str) -> &'static str {
     if code.starts_with("sh") {
@@ -485,32 +491,32 @@ fn minute(text: &str) -> Option<u16> {
 }
 
 fn parse_snapshot(code: &str, key: &str, bytes: &[u8], now: i64) -> Result<Quote, String> {
-    let value: Value = serde_json::from_slice(bytes).map_err(|_| "行情响应不是有效 JSON")?;
+    let value: Value = serde_json::from_slice(bytes).map_err(|_| crate::tr!("行情响应不是有效 JSON", "Quote response is not valid JSON"))?;
     if value.get("code").and_then(Value::as_i64) != Some(0) {
-        return Err("数据源未返回有效行情，请检查代码".into());
+        return Err(crate::tr!("数据源未返回有效行情，请检查代码", "No valid quote returned; check the symbol").into());
     }
     let block = value
         .get("data")
         .and_then(|data| data.get(key))
-        .ok_or("数据源没有此代码，请核对代码或稍后重试")?;
+        .ok_or(crate::tr!("数据源没有此代码，请核对代码或稍后重试", "Symbol not found; check it or try again shortly"))?;
     let fields = block
         .get("qt")
         .and_then(|q| q.get(key))
         .and_then(Value::as_array)
-        .ok_or("数据源未返回价格；保留旧行情")?;
+        .ok_or(crate::tr!("数据源未返回价格；保留旧行情", "No price returned; previous quote kept"))?;
     if !field(fields, 2)?.eq_ignore_ascii_case(&key[2..]) {
-        return Err("数据源返回的证券标识不匹配，未更新行情".into());
+        return Err(crate::tr!("数据源返回的证券标识不匹配，未更新行情", "Returned symbol does not match; quote not updated").into());
     }
     let price = fields
         .get(3)
         .and_then(finite)
         .filter(|n| *n > 0.0)
-        .ok_or("数据源现价无效")?;
+        .ok_or(crate::tr!("数据源现价无效", "The source returned an invalid current price"))?;
     let previous = fields
         .get(4)
         .and_then(finite)
         .filter(|n| *n > 0.0)
-        .ok_or("数据源昨收无效")?;
+        .ok_or(crate::tr!("数据源昨收无效", "The source returned an invalid previous close"))?;
     let name = field(fields, 1)?.to_owned();
     let source_time = field(fields, 30)?.to_owned();
     let quote_day = if code.starts_with("us") {
@@ -518,20 +524,20 @@ fn parse_snapshot(code: &str, key: &str, bytes: &[u8], now: i64) -> Result<Quote
     } else {
         source_time.get(..8).unwrap_or("").into()
     };
-    let data = block.get("data").ok_or("数据源没有分时数据")?;
+    let data = block.get("data").ok_or(crate::tr!("数据源没有分时数据", "No intraday data returned"))?;
     let day = data
         .get("date")
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_owned();
     if chrono::NaiveDate::parse_from_str(&day, "%Y%m%d").is_err() {
-        return Err("分时数据缺少有效交易日期".into());
+        return Err(crate::tr!("分时数据缺少有效交易日期", "Intraday data has no valid trading date").into());
     }
     let mut points = Vec::new();
     if day == quote_day {
         if let Some(rows) = data.get("data").and_then(Value::as_array) {
             if rows.len() > MAX_POINTS {
-                return Err("分时点数量超过限制".into());
+                return Err(crate::tr!("分时点数量超过限制", "Too many intraday data points").into());
             }
             let mut ordered = BTreeMap::new();
             for row in rows {
@@ -556,7 +562,7 @@ fn parse_snapshot(code: &str, key: &str, bytes: &[u8], now: i64) -> Result<Quote
                 .map(|(minute, price)| Point { minute, price })
                 .collect();
             if !rows.is_empty() && points.is_empty() {
-                return Err("分时数据格式无法识别，保留最近真实行情".into());
+                return Err(crate::tr!("分时数据格式无法识别，保留最近真实行情", "Intraday data could not be parsed; last real quote kept").into());
             }
         }
     }
@@ -575,8 +581,8 @@ fn parse_snapshot(code: &str, key: &str, bytes: &[u8], now: i64) -> Result<Quote
         name,
         price,
         previous,
-        change: fields.get(31).and_then(finite).ok_or("数据源涨跌额无效")?,
-        percent: fields.get(32).and_then(finite).ok_or("数据源涨跌幅无效")?,
+        change: fields.get(31).and_then(finite).ok_or(crate::tr!("数据源涨跌额无效", "The source returned an invalid price change"))?,
+        percent: fields.get(32).and_then(finite).ok_or(crate::tr!("数据源涨跌幅无效", "The source returned an invalid percentage change"))?,
         currency: if code.starts_with("us") { "USD" } else { "CNY" }.into(),
         source_utc: quote_utc(code, &source_time),
         source_time,
@@ -587,34 +593,34 @@ fn parse_snapshot(code: &str, key: &str, bytes: &[u8], now: i64) -> Result<Quote
         fetched_at: now,
     };
     if !quote.valid() {
-        return Err("行情内容未通过校验；保留最近真实数据".into());
+        return Err(crate::tr!("行情内容未通过校验；保留最近真实数据", "Quote validation failed; last real quote kept").into());
     }
     Ok(quote)
 }
 
 fn request(agent: &ureq::Agent, url: &str, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
     if cancel.load(Ordering::Acquire) {
-        return Err("行情读取已取消".into());
+        return Err(crate::tr!("行情读取已取消", "Quote fetch cancelled").into());
     }
     let response = agent
         .get(url)
         .set("User-Agent", "Daozai/0.6.73 MarketWatch")
         .call()
         .map_err(|error| match error {
-            ureq::Error::Status(status, _) => format!("行情服务返回 HTTP {status}"),
-            _ => "行情网络连接失败或超时".into(),
+            ureq::Error::Status(status, _) => crate::tr!("行情服务返回 HTTP {status}", "Quote service returned HTTP {status}";),
+            _ => crate::tr!("行情网络连接失败或超时", "Quote connection failed or timed out").into(),
         })?;
     let mut body = Vec::new();
     response
         .into_reader()
         .take((MAX_BODY + 1) as u64)
         .read_to_end(&mut body)
-        .map_err(|_| "行情响应读取失败")?;
+        .map_err(|_| crate::tr!("行情响应读取失败", "Could not read the quote response"))?;
     if body.len() > MAX_BODY {
-        return Err("行情响应超过大小限制".into());
+        return Err(crate::tr!("行情响应超过大小限制", "Quote response exceeds the size limit").into());
     }
     if cancel.load(Ordering::Acquire) {
-        return Err("行情读取已取消".into());
+        return Err(crate::tr!("行情读取已取消", "Quote fetch cancelled").into());
     }
     Ok(body)
 }
@@ -625,17 +631,19 @@ fn us_exchange_key(code: &str, body: &[u8]) -> Result<String, String> {
     let body = body
         .split(|b| *b == b';')
         .find(|line| line.starts_with(prefix.as_bytes()))
-        .ok_or("美股代码没有有效行情")?;
+        .ok_or(crate::tr!("美股代码没有有效行情", "No valid quote for this US ticker"))?;
     let value = body
         .splitn(2, |b| *b == b'=')
         .nth(1)
-        .ok_or("美股代码响应无效")?;
+        .ok_or(crate::tr!("美股代码响应无效", "Invalid US ticker response"))?;
     let symbol = value
         .split(|b| *b == b'~')
         .nth(2)
         .and_then(|v| std::str::from_utf8(v).ok())
-        .ok_or("数据源未返回美股交易所标识")?;
-    let normalized = normalize_symbol(&format!("us{symbol}"))?;
+        .ok_or(crate::tr!("数据源未返回美股交易所标识", "The source did not identify the US exchange"))?;
+    // .A is an exchange suffix only in this provider field; user tickers may use it as a share class.
+    let provider_ticker = symbol.strip_suffix(".A").unwrap_or(symbol);
+    let normalized = normalize_symbol(&format!("us{provider_ticker}"))?;
     if normalized != code
         || symbol.len() > 24
         || !symbol
@@ -643,7 +651,7 @@ fn us_exchange_key(code: &str, body: &[u8]) -> Result<String, String> {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
         || !symbol.contains('.')
     {
-        return Err("美股交易所标识无法确认，请核对代码".into());
+        return Err(crate::tr!("美股交易所标识无法确认，请核对代码", "Could not verify the US exchange; check the ticker").into());
     }
     Ok(format!("us{symbol}"))
 }
@@ -675,7 +683,7 @@ fn fetch_batch(codes: &[String], cancel: &AtomicBool) -> Vec<(String, Result<Quo
             break;
         }
         let result = if start.elapsed() > Duration::from_secs(35) {
-            Err("本批刷新已超时，请稍后重试".into())
+            Err(crate::tr!("本批刷新已超时，请稍后重试", "This refresh timed out; try again shortly").into())
         } else {
             fetch_one(&agent, code, cancel)
         };
@@ -754,6 +762,50 @@ mod tests {
             assert!(normalize_symbol(bad).is_err(), "{bad}");
         }
     }
+
+    #[test]
+    fn market_class_a_tickers_survive_normalization_and_provider_exchange_suffixes() {
+        for raw in ["BRK.A", "usBRK.A", "US:BRK.A", "usBRK.A.N"] {
+            assert_eq!(normalize_symbol(raw).unwrap(), "usBRK.A", "{raw}");
+        }
+        assert_eq!(
+            us_exchange_key("usBRK.A", b"v_usBRK.A=\"200~Berkshire~BRK.A.N~100\";")
+                .unwrap(),
+            "usBRK.A.N"
+        );
+        assert_eq!(
+            us_exchange_key("usTEST", b"v_usTEST=\"200~Example~TEST.A~100\";").unwrap(),
+            "usTEST.A",
+            "provider exchange suffixes must still be resolved independently of share classes"
+        );
+    }
+
+    #[test]
+    fn market_feedback_and_observation_labels_follow_english_language() {
+        let language = if crate::locale::is_english() {
+            crate::locale::Language::English
+        } else {
+            crate::locale::Language::Chinese
+        };
+        crate::locale::set(crate::locale::Language::English);
+        let quote = parse_snapshot(
+            "sh000001",
+            "sh000001",
+            &fixture("sh000001", "sh000001", false),
+            1000,
+        )
+        .unwrap();
+        assert_eq!(quote.market_status, "交易中", "keep the provider observation intact");
+        assert_eq!(quote.market_status_label(), "Trading");
+        assert_eq!(quote.freshness(1400), "Cached");
+        let mut state = State::new(Config::default(), BTreeMap::new());
+        state.input = "bad?".into();
+        state.add();
+        assert!(state.status().0.starts_with("Use a US ticker"));
+        assert!(state.source_label().starts_with("Tencent public quotes"));
+        crate::locale::set(language);
+    }
+
     #[test]
     fn market_parses_provider_quotes_and_real_minute_coordinates() {
         let quote = parse_snapshot(

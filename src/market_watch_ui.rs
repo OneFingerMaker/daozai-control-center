@@ -56,7 +56,7 @@ fn quote_clock(quote: &Quote) -> String {
         format!(
             "{} {}",
             at.format("%m-%d %H:%M:%S"),
-            if us { "美东" } else { "北京" }
+            if us { crate::tr!("美东", "ET") } else { crate::tr!("北京", "Beijing") }
         )
     })
     .unwrap_or_else(|_| quote.source_time.clone())
@@ -70,7 +70,7 @@ fn chart(c: &Card, quote: &Quote) {
         c.centered_text(
             209.5,
             259.0,
-            "源站尚无同日分时数据",
+            crate::tr!("源站尚无同日分时数据", "No same-day chart data yet"),
             10.0,
             W::Regular,
             theme::GRAY,
@@ -127,8 +127,8 @@ fn chart(c: &Card, quote: &Quote) {
     c.text(
         43.0,
         303.0,
-        &format!(
-            "{} {}—{} · {} 点",
+        &crate::tr!(
+            "{} {}—{} · {} 点", "{} {}–{} · {} points";
             quote.day,
             clock(first),
             clock(last),
@@ -176,7 +176,7 @@ impl App {
             && c.ui
                 .ctx()
                 .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-        if button(c, 272.0, 40.0, 104.0, "添加自选", "market-add", true) || enter {
+        if button(c, 272.0, 40.0, 104.0, crate::tr!("添加自选", "Add symbol"), "market-add", true) || enter {
             self.market.add();
         }
         let automatic = self.market.automatic();
@@ -186,9 +186,9 @@ impl App {
             75.0,
             162.0,
             if automatic {
-                "自动刷新 · 开"
+                crate::tr!("自动刷新 · 开", "Auto refresh · On")
             } else {
-                "自动刷新 · 关"
+                crate::tr!("自动刷新 · 关", "Auto refresh · Off")
             },
             "market-auto",
             true,
@@ -198,11 +198,11 @@ impl App {
         let cooldown = self.market.cooldown();
         let busy = self.market.busy();
         let refresh = if busy {
-            "刷新中…".into()
+            crate::tr!("刷新中…", "Refreshing…").into()
         } else if cooldown > 0 {
-            format!("{cooldown} 秒后可刷新")
+            crate::tr!("{cooldown} 秒后可刷新", "Refresh in {cooldown}s";)
         } else {
-            "刷新行情".into()
+            crate::tr!("刷新行情", "Refresh quotes").into()
         };
         if button(
             c,
@@ -247,7 +247,7 @@ impl App {
             .show(&mut list, |ui| {
                 if symbols.is_empty() {
                     ui.label(
-                        RichText::new("添加沪深代码或美股 ticker，开始查看行情").color(theme::GRAY),
+                        RichText::new(crate::tr!("添加沪深代码或美股 ticker，开始查看行情", "Add a China stock code or US ticker.")).color(theme::GRAY),
                     );
                 }
                 for code in symbols {
@@ -256,7 +256,7 @@ impl App {
                         .quotes
                         .get(&code)
                         .map(|q| format!("{}  {}  {}", q.name, code, amount(q.price)))
-                        .unwrap_or_else(|| format!("{code}  尚无行情"));
+                        .unwrap_or_else(|| crate::tr!("{code}  尚无行情", "{code}  No quote yet";));
                     if ui
                         .add(
                             egui::Button::new(RichText::new(label).color(theme::WHITE))
@@ -293,20 +293,20 @@ impl App {
             let status = format!(
                 "{} · {} · {}",
                 quote_clock(&quote),
-                quote.market_status,
+                quote.market_status_label(),
                 quote.freshness(chrono::Utc::now().timestamp())
             );
             line(c, 224.0, &status, theme::GRAY);
             chart(c, &quote);
         } else {
-            line(c, 210.0, "尚无真实行情，点击刷新获取", theme::GRAY);
+            line(c, 210.0, crate::tr!("尚无真实行情，点击刷新获取", "No quote yet. Click Refresh quotes."), theme::GRAY);
         }
         if button(
             c,
             43.0,
             306.0,
             130.0,
-            "移除当前自选",
+            crate::tr!("移除当前自选", "Remove symbol"),
             "market-remove",
             !selected.is_empty(),
         ) {
@@ -315,7 +315,7 @@ impl App {
         c.text(
             376.0,
             319.0,
-            self.market.source_label(),
+            &c.fit(self.market.source_label(), 9.0, W::Regular, 185.0),
             9.0,
             W::Regular,
             theme::GRAY,
@@ -324,7 +324,7 @@ impl App {
         c.text(
             376.0,
             331.0,
-            "只读查看 · 不提供交易",
+            crate::tr!("只读查看 · 不提供交易", "Read only · No trading"),
             8.5,
             W::Regular,
             theme::GRAY,
