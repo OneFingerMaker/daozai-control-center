@@ -219,7 +219,6 @@ pub enum Cmd {
     SetAutostart(bool),
     AddFiles,
     ChooseImage,
-    ChooseAiProgram,
     DragFile(PathBuf),
     QuotaRefresh,
     QuotaConnected,
@@ -881,6 +880,7 @@ pub struct App {
     seam_guide:f32,
     crossed_at:f64,
     drag_stretch: anim::Spring,
+    pub(crate) interaction: crate::island_interaction::State,
     /// 拖动时是否吸在居中；进入吸附的时刻用于触发扫光和「咔嗒」。
     pub(crate) center_locked: bool,
     center_lock_at: f64,
@@ -896,7 +896,8 @@ pub struct App {
     pub(crate) workbench_return: bool,
     pub(crate) controls: crate::system_controls::State,
     pub(crate) image_tools: crate::image_task_ui::State,
-    pub(crate) ai_tools: crate::ai_assistant_ui::State,
+    pub(crate) market:crate::market_watch::State,
+    pub(crate) subtitles:crate::live_subtitles::State,
     page_from: usize,
     #[cfg(feature="sdk-js")]
     status_pages: Vec<(String, String)>,
@@ -1164,12 +1165,14 @@ impl App {
             center_guide: 0.0,
             center_lock_a: 0.0,
             grip_hover_since: None,
+            interaction: Default::default(),
             page: initial_page,
             control_center_open: false,
             workbench_return: false,
             controls: Default::default(),
             image_tools: Default::default(),
-            ai_tools: Default::default(),
+            market: Default::default(),
+            subtitles: Default::default(),
             page_from: initial_page,
             #[cfg(feature="sdk-js")]
             status_pages,
@@ -1869,6 +1872,7 @@ impl App {
         }
         self.notice=None;
         self.go(page,1.0);
+        self.interaction.resume();
         self.open=true; self.forced_open_until=self.t+4.0;
         self.w.tune(OPEN_W.0,OPEN_W.1);self.h.tune(OPEN_H.0,OPEN_H.1);
         self.w.target=PW;self.h.target=self.expanded_height();
@@ -1896,23 +1900,6 @@ impl App {
         self.show_control_center();
         self.workbench_return = true;
         self.controls.show(crate::system_controls::View::Workbench);
-    }
-
-    pub fn show_ai_assistant(&mut self) {
-        self.show_control_center();
-        self.workbench_return = true;
-        self.controls.show(crate::system_controls::View::AiAssistant);
-        self.ai_tools.mark_seen();
-        self.h.target = self.expanded_height();
-    }
-
-    pub fn ai_program_selected(&mut self, path: std::path::PathBuf) {
-        self.show_ai_assistant();
-        self.ai_tools.set_codex_program(path);
-    }
-
-    pub(crate) fn background_task_badge(&self) -> Option<String> {
-        self.ai_tools.badge().or_else(|| self.image_tools.badge())
     }
 
     pub(crate) fn workbench_developer_page(&self) -> Option<(usize, &'static str)> {
@@ -2506,9 +2493,11 @@ impl App {
     fn page_content_height(&self)->f32 {
         if self.control_center_open {
             return match self.controls.view {
-                crate::system_controls::View::Images => crate::image_task_ui::HEIGHT,
-                crate::system_controls::View::AiAssistant => crate::ai_assistant_ui::HEIGHT,
-                _ => crate::control_center::HEIGHT,
+                crate::system_controls::View::Images=>crate::image_task_ui::HEIGHT,
+                crate::system_controls::View::Market=>crate::market_watch::HEIGHT,
+                crate::system_controls::View::Subtitles=>crate::live_subtitles::HEIGHT,
+                crate::system_controls::View::Extras|crate::system_controls::View::Interaction=>360.0,
+                _=>crate::control_center::HEIGHT,
             };
         }
         #[cfg(feature="sdk-js")]
@@ -2541,7 +2530,9 @@ impl App {
     pub fn frame(&mut self, ui: &mut egui::Ui, win: Rect, env: &Env) -> FrameOut {
         let ctx = ui.ctx().clone();
         self.poll_image_tasks(&ctx);
-        self.poll_ai_assistant(&ctx);
+        self.market.poll(&ctx,self.control_center_open && self.open && self.controls.view==crate::system_controls::View::Market && !env.screen_locked && !env.fullscreen_hidden);
+        if env.screen_locked {self.subtitles.stop();}
+        self.subtitles.poll(&ctx,self.control_center_open && self.open && self.controls.view==crate::system_controls::View::Subtitles);
         #[cfg(feature="sdk-js")]
         {
             self.pet.expressions.set_sheets(self.plugins.appearance_pet());
@@ -2649,7 +2640,7 @@ impl App {
         // 放不下整组时不挤压其他常驻项，整组隐藏。
         let wireless_w=self.wireless_bar_width();
         if !wireless.is_empty()&&wireless_w<=self.resident_limit()-layout.width-12.0 {layout.append_bluetooth(wireless_w);}
-        if self.background_task_badge().is_some() {layout.append_image_tasks();}
+        if self.image_tools.badge().is_some() {layout.append_image_tasks();}
         #[cfg(feature="sdk-js")]
         {
             let suppress = self.plugin_pins_suppressed(env);
@@ -2704,7 +2695,7 @@ impl App {
         self.update_island_lyric_layout(&ctx);
 
         // 胶囊皮肤悬浮在屏幕顶边下方。
-        let pill = self.settings.island_shape==model::IslandShape::Pill;
+        let pill = self.settings.island_shape==model::IslandShape::Pill || self.interaction.gap()>1.0;
         let top = win.top() + if pill { PILL_GAP } else { 0.0 };
         let bottom=self.dock()==model::Dock::Bottom;
         let orient=|r:Rect| if bottom {
@@ -2763,8 +2754,12 @@ impl App {
         // ---------- 输入：悬停 ----------
         let p_prev = self.progress();
         let (offset,badge,notice)=self.bar_parts(win,self.island_rect(win,self.w.pos,self.h.pos));
+        let liquid_input_offset=self.interaction.offset(dock);
+        let offset=offset+liquid_input_offset;
+        let badge=badge.map(|r|r.translate(liquid_input_offset));
+        let notice=notice.map(|r|r.translate(liquid_input_offset));
         let cx=win.center().x+offset.x;
-        let hit = if side {self.side_hit_rect(win,p_prev,self.page_height.pos).translate(offset)} else {orient(self.hit_rect(cx, top, p_prev))};
+        let hit = if side {self.side_hit_rect(win,p_prev,self.page_height.pos).translate(offset)} else {orient(self.hit_rect(cx, top, p_prev)).translate(liquid_input_offset)};
         let page_before=self.page;
         let previous_menu=self.shelf_menu_rect.take();
         let inside = env.cursor.is_some_and(|c| hit.contains(c) || previous_menu.is_some_and(|r|r.contains(c)));
@@ -2810,9 +2805,6 @@ impl App {
         }
         #[cfg(feature="sdk-js")]
         self.handle_plugin_keyboard(&ctx, env, plugin_notice_detail);
-        if self.control_center_open && self.controls.view == crate::system_controls::View::AiAssistant {
-            self.ai_tools.handle_escape(&ctx);
-        }
         if self.control_center_open && self.controls.view == crate::system_controls::View::Images {
             if !self.image_tools.handle_discard_escape(&ctx) {
                 self.image_tools.handle_detail_escape(&ctx);
@@ -2829,7 +2821,11 @@ impl App {
         let island_prompt_pending = false;
         if !island_prompt_pending && !plugin_notice_detail && (!self.is_editing() || self.todo_choosing) && page_hover && self.open && self.reveal > 0.95 {
             let (scroll, left, right, esc) = ctx.input(|i| (i.raw_scroll_delta.y, i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight), i.key_pressed(egui::Key::Escape)));
-            if esc { self.hover_lock = true; }
+            if esc { self.hover_lock = true;
+                if self.interaction.config.mode!=crate::island_interaction::OpenMode::Hover {
+                    self.interaction.pause();self.hold_open=false;self.forced_open_until=0.0;
+                }
+            }
             if (left || right) && !self.todo_choosing {
                 self.wheel_delta=0.0;
                 self.navigate_page(right);
@@ -2900,7 +2896,7 @@ impl App {
         if opening_area_hovered && !page_hover && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.hover_lock = true;
         }
-        let hover_wants_open = (page_hover || self.open && opening_area_hovered) && !self.hover_lock
+        let hover_wants_open = !env.screen_locked && !env.fullscreen_hidden && self.interaction.wants_open((page_hover || self.open && opening_area_hovered) && !self.hover_lock)
             && (self.compact_notices() || self.notice.is_none() || self.open);
         let want = plugin_notice_detail || self.hold_open || hover_wants_open || self.open && on_notice || (self.open && self.t<self.forced_open_until) || self.drag_hot || plugin_drop_hovered || image_hovered || volume_dragging || (self.is_editing() && self.open);
         #[cfg(feature="sdk-js")]
@@ -2942,10 +2938,14 @@ impl App {
         let (max_w, max_h) = if side {(crate::side_dock::SIDE_W, crate::side_dock::SIDE_H)} else {(win.width(), WIN_H)};
         let (w, h) = ((self.w.pos * sx).min((max_w - 24.0).max(self.w.pos)), (self.h.pos * sy).min((max_h - 24.0).max(self.h.pos)));
         let panel = self.island_rect(win, w, h);
+        let liquid_offset=self.interaction.offset(dock);
         let (offset,messenger_rect,notice_rect)=self.bar_parts(win,panel);
+        let offset=offset+liquid_offset;
+        let messenger_rect=messenger_rect.map(|r|r.translate(liquid_offset));
+        let notice_rect=notice_rect.map(|r|r.translate(liquid_offset));
         let panel=panel.translate(offset);
         let cx=panel.center().x;
-        self.update_pet(env,cx,panel.top());
+        self.update_pet(env,cx,panel.top(),env.primary_down.unwrap_or_else(||ctx.input(|i|i.pointer.primary_down())));
         let appear=self.messenger_appear();
         let outside_badge=messenger_rect.filter(|_|appear>0.02);
         let pc = anim::clamp01(p);
@@ -2975,6 +2975,7 @@ impl App {
         let island_shadow=|r:Rect,flare:f32,flare_h:f32,radius:f32,strength:f32| if pill {pill_shadow(&painter,r,radius,strength)} else if dock!=model::Dock::Top {shape::shadow_docked(&painter,r,dock,flare,flare_h,radius,strength)} else {shape::shadow(&painter,r,flare,flare_h,radius,strength)};
         // 拿起时投影加深，像被从屏幕边缘提起来。
         let lifted = self.drag_lift.pos.clamp(0.0, 1.2);
+        let liquid_region=self.interaction.paint(&painter,win,body,dock,self.island_overlay_fill(),self.t);
         island_shadow(body, flare, flare_h, radius, (smoothstep(0.1, 0.9, pc) + lifted * 0.9) * shadow_k);
         if let Some(r)=outside_badge{
             let appear=self.messenger_appear();
@@ -3115,7 +3116,11 @@ impl App {
             let y=(h.min(self.base_size().1)-BAR_H).max(0.0)/2.0;
             // 吉祥物跟随皮肤换色：浅色底上变成深色版本，保持清晰。
             let fit=if self.notice.is_some(){1.0}else{self.resident_fit()};
-            self.pet.draw(&base.scaled(cx-origin.x,15.0,fit).shifted(0.0,y).faded(pet_alpha),cx-origin.x+self.resident.position(bar::PET),self.t,palette);
+            let from=crate::skin_paint::shape_count(&ctx,layer);
+            let pet_x=cx-origin.x+self.resident.position(bar::PET);
+            self.pet.draw(&base.scaled(cx-origin.x,15.0,fit).shifted(0.0,y).faded(pet_alpha),pet_x,self.t,palette);
+            let to=crate::skin_paint::shape_count(&ctx,layer);
+            crate::island_interaction::press_shapes(&ctx,layer,from,to,base.pos(pet_x,15.0+y),self.interaction.press);
         }
         let previous_scroll=self.content_scroll.take();
         let mut page_transition=false;
@@ -3151,6 +3156,7 @@ impl App {
         if !plugin_notice_detail && self.task_dialog.is_some() && reveal>0.9 {self.task_editor_inputs(ui,origin,&mut cmds);}
         if !plugin_notice_detail && self.calendar.draft.is_some() && reveal>0.9 {self.calendar_editor_inputs(ui,origin,&mut cmds);}
 
+        let manual_handle=self.draw_open_handle(ui,win,panel);
         // ---------- 输出 ----------
         let rel = |r: Rect| r.translate(-win.min.to_vec2());
         let mut region = if side {
@@ -3173,6 +3179,8 @@ impl App {
             Rect::from_center_size(Pos2::new(cx, top + (bh * SWELL.1 + 12.0) / 2.0), Vec2::new(bw * SWELL.0 + 24.0, bh * SWELL.1 + 12.0))
         };
         region=orient(region);
+        if let Some(r)=liquid_region {region=region.union(r);}
+        if let Some(r)=manual_handle {region=region.union(r.expand(2.));}
         // 拿起放大、甩动拉伸以及加深的投影都要留在窗口区域内，否则两端会被系统裁掉。
         if self.drag_lift.pos.abs()>0.005 || self.drag_stretch.pos.abs()>0.001 {region=region.union(panel.expand2(Vec2::new(18.0,22.0)));}
         if let Some(r)=center_guide {region=region.union(r);}
@@ -3214,7 +3222,7 @@ impl App {
             shapes
         };
         // 常驻条两端的动画留白不能盖住相邻窗口按钮。
-        let resident_clip=(!side && !self.open && !minimal_strip && pc<=0.1 && lifted<0.001 && self.drag_stretch.pos.abs()<=0.001 && !self.drag_hot
+        let resident_clip=(!side && !self.open && !minimal_strip && pc<=0.1 && self.interaction.gap()<0.3 && lifted<0.001 && self.drag_stretch.pos.abs()<=0.001 && !self.drag_hot
             && self.w.settled(PW) && self.h.settled(self.expanded_height()) && center_guide.is_none() && self.shelf_menu_rect.is_none()).then(&outlines);
         let glass_region=(glass_skin && self.settings.glass_blur || env.opaque_surface)
             .then(||resident_clip.clone().unwrap_or_else(outlines));
@@ -3231,7 +3239,7 @@ impl App {
         let resident_moving=!self.resident.settled();
         let closing_tail=!self.open && (resident_moving || (!minimal_pill && pet_fading));
         let interactive_transition=closing_tail || (self.hold_slot>0.0 && self.hold_slot<1.0) || resizing || page_transition || scrolling || shelf_scrolling || water_view_transition;
-        let transitioning = interactive_transition || self.position_drag.is_some() || self.drag_glide.is_some() || !self.drag_lift.settled(1.0) || !self.drag_stretch.settled(1.0)
+        let transitioning = interactive_transition || self.interaction.animating(self.t) || self.position_drag.is_some() || self.drag_glide.is_some() || !self.drag_lift.settled(1.0) || !self.drag_stretch.settled(1.0)
             || self.center_guide>0.002 || self.center_lock_a>0.002 || self.t-self.center_lock_at<CENTER_SWEEP
             || self.page_e() < 0.7
             || self.dots.iter().any(|d| !d.settled(16.0))
@@ -3276,10 +3284,10 @@ impl App {
         let repaint_after=if pet_visible {
             repaint_after.min(self.pet.body_frame_delay().unwrap_or(std::time::Duration::MAX))
         } else { repaint_after };
-        let repaint_after = if self.image_tools.pending() || self.ai_tools.pending() { repaint_after.min(Duration::from_millis(100)) } else { repaint_after };
+        let repaint_after = if self.image_tools.pending() || self.subtitles.pending() { repaint_after.min(Duration::from_millis(100)) } else { repaint_after };
         let repaint_after = if env.screen_locked || env.fullscreen_hidden {Duration::from_secs(1)} else {repaint_after.max(self.frame_interval())};
         cmds.append(&mut self.pending);
-        let next_hit=if side {self.side_hit_rect(win,self.progress(),self.page_height.pos).translate(offset)} else {orient(self.hit_rect(cx,top,self.progress()))};
+        let next_hit=if side {self.side_hit_rect(win,self.progress(),self.page_height.pos).translate(offset)} else {orient(self.hit_rect(cx,top,self.progress())).translate(liquid_offset)};
         #[cfg(feature="sdk-js")]
         if page_before!=self.page || !self.open || self.page<PAGE_NAMES.len()
             || self.status_values_blocked(env) {
@@ -3302,7 +3310,7 @@ impl App {
                 Some(band)
             });
         }
-        let geometry_transitioning = resizing
+        let geometry_transitioning = self.interaction.animating(self.t) || resizing
             || !self.notice_width.settled(1.0) || !self.resident.settled()
             || !self.drag_lift.settled(1.0) || !self.drag_stretch.settled(1.0)
             || self.position_drag.is_some() || self.drag_glide.is_some() || self.drag_hot
@@ -3324,10 +3332,10 @@ impl App {
             #[cfg(all(windows, feature = "sdk-material"))]
             material_layer,
             resident_clip,
-            hit: rel(next_hit),
+            hit: rel(manual_handle.map_or(next_hit,|r|r.union(next_hit))),
             page_scroll_area:self.page_scroll_area.or(canvas_scroll).map(rel),
             watch_outside_hover:opening_area_hovered && !inside,
-            click_through: minimal_strip && !self.open && self.position_drag.is_none(),
+            click_through: minimal_strip && !self.open && self.position_drag.is_none() && manual_handle.is_none(),
             notice_hit:notice_shape.into_iter().chain(notice_details).chain(messenger_rect).chain(self.shelf_menu_rect).reduce(|a,b|a.union(b)).map(rel),
             top_bar_notice:top_bar_notice.into_iter().chain(notice_details.map(|r|r.intersect(ui.max_rect()))).filter(|r|r.is_positive()).reduce(|a,b|a.union(b)).map(rel),
             file_drop_zone,
@@ -3711,7 +3719,7 @@ impl App {
     fn paint_body(&self,painter:&egui::Painter,rect:Rect,flare:f32,flare_h:f32,radius:f32,feather:f32){
         let skin=self.effective_skin();
         if skin==model::Skin::Fluid {
-            let pill=self.settings.island_shape==model::IslandShape::Pill;
+            let pill=self.settings.island_shape==model::IslandShape::Pill || self.interaction.gap()>1.0;
             let (map,frame)=shape::EdgeMap::of(rect,if pill {model::Dock::Top}else{self.dock()});
             let mut rows=shape::sections(frame,flare,flare_h,radius);
             if pill {
@@ -3731,7 +3739,7 @@ impl App {
             painter.add(egui::Shape::mesh(mesh));
             return;
         }
-        if self.settings.island_shape==model::IslandShape::Pill {
+        if self.settings.island_shape==model::IslandShape::Pill || self.interaction.gap()>1.0 {
             let radius=radius.min(rect.height().min(rect.width())*0.5);
             painter.rect_filled(rect,radius,self.glass_fill());
             if skin.is_glass() && rect.height()>=10.0 {
@@ -3771,7 +3779,7 @@ impl App {
     /// 拿起时沿岛体轮廓的一圈柔光：外圈宽而淡，内圈细而亮。
     fn paint_lift_halo(&self,painter:&egui::Painter,rect:Rect,flare:f32,flare_h:f32,radius:f32,amount:f32) {
         if rect.width()<10.0 || rect.height()<10.0 {return;}
-        let pill=self.settings.island_shape==model::IslandShape::Pill;
+        let pill=self.settings.island_shape==model::IslandShape::Pill || self.interaction.gap()>1.0;
         let dock=self.dock();
         for (grow,width,alpha) in [(2.0f32,4.0f32,22.0f32),(0.5,1.2,90.0)] {
             let stroke=egui::Stroke::new(width,Color32::from_white_alpha((alpha*amount) as u8));
@@ -3790,6 +3798,7 @@ impl App {
     fn update_position_drag(&mut self,ctx:&egui::Context,env:&Env,dt:f32) {
         let limit=model::ISLAND_OFFSET_MAX as f32;
         let mut seam_strength=0.0;
+        let mut liquid_pull=0.0;
         if let Some(mut drag)=self.position_drag.take() {
             let current_id=&self.settings.display_id;
             let monitor=if *current_id==drag.original_display {drag.original_monitor.as_ref()}else{Some(current_id)};
@@ -3804,6 +3813,7 @@ impl App {
                 self.center_guide=0.0;
                 self.crossed_at=f64::NEG_INFINITY;
                 self.seam_guide=0.0;
+                self.interaction.reset_drag();
                 return;
             }
             let mut speed=0.0;
@@ -3844,6 +3854,8 @@ impl App {
                 if crossed {target=Some(seam.filter(|(depth,_)|depth.abs()<=64.0).map_or(nearest,|(_,dock)|dock));}
                 let switch=target.is_some();
                 if let Some(dock)=target {self.settings.dock=dock;}
+                let normal_distance=|p:Vec2|match self.dock(){model::Dock::Top=>p.y,model::Dock::Bottom=>size.y-bottom_inset-p.y,model::Dock::Left=>p.x,model::Dock::Right=>size.x-p.x};
+                liquid_pull=if switch{0.0}else{normal_distance(cursor)-normal_distance(drag.start)};
                 if let Some((depth,_))=seam.filter(|(_,dock)|*dock==self.dock()) {
                     seam_strength=(1.0-smoothstep(16.0,72.0,depth))*smoothstep(-16.0,0.0,depth);
                 }
@@ -3890,6 +3902,7 @@ impl App {
                 self.position_drag=Some(drag);
             }
         }
+        self.interaction.update(self.dock(),liquid_pull,self.position_drag.is_some(),self.t,dt,bar::animations_enabled());
         self.seam_guide=anim::approach(self.seam_guide,seam_strength,24.0,dt);
         self.drag_lift.target=if self.position_drag.is_some() {1.0}else{0.0};
         self.drag_lift.step(dt);
@@ -3920,7 +3933,7 @@ impl App {
         let dock=self.dock();
         let side=dock.is_side();
         let along=if side {Vec2::Y}else{Vec2::X};
-        let pill=self.settings.island_shape==model::IslandShape::Pill;
+        let pill=self.settings.island_shape==model::IslandShape::Pill || self.interaction.gap()>1.0;
         let outline=|grow:f32| if pill {round_rect_points(body.expand(grow),radius+grow)}
             else if dock!=model::Dock::Top {shape::outline_docked(body.expand(grow),dock,flare,flare_h,radius+grow)}
             else {shape::outline(body.expand(grow),flare,flare_h,radius+grow)};
@@ -3990,6 +4003,25 @@ impl App {
     }
 
     pub fn dragging_position(&self)->bool {self.position_drag.is_some()}
+
+    /// Explicit open handle for click-only and paused modes; resident controls
+    /// keep their original hit targets.
+    fn draw_open_handle(&mut self,ui:&egui::Ui,win:Rect,panel:Rect)->Option<Rect> {
+        use crate::island_interaction::OpenMode;
+        if self.open || self.position_drag.is_some() || self.progress()>0.03
+            || !(self.interaction.paused||self.interaction.config.mode==OpenMode::Click) {return None;}
+        let rect=match self.dock(){
+            model::Dock::Top=>Rect::from_center_size(panel.center_bottom()+Vec2::Y*9.,Vec2::new(38.,14.)),
+            model::Dock::Bottom=>Rect::from_center_size(panel.center_top()-Vec2::Y*9.,Vec2::new(38.,14.)),
+            model::Dock::Left=>Rect::from_center_size(panel.right_center()+Vec2::X*17.,Vec2::new(30.,20.)),
+            model::Dock::Right=>Rect::from_center_size(panel.left_center()-Vec2::X*17.,Vec2::new(30.,20.)),
+        }.intersect(win);
+        let response=ui.interact(rect,egui::Id::new("island-open-handle"),egui::Sense::click());
+        ui.painter().rect_filled(rect,7.,if response.hovered(){Color32::from_gray(88)}else{Color32::from_gray(48)});
+        ui.painter().text(rect.center(),egui::Align2::CENTER_CENTER,if self.interaction.paused{"恢复"}else{"展开"},theme::font(9.,W::Semibold),Color32::WHITE);
+        if response.clicked(){self.interaction.resume();self.hover_lock=false;self.show_page(self.page);}
+        Some(rect)
+    }
 
     /// 拖动中和落位期间窗口使用的位置（-1 … 1，不取整）；其余时候就是保存的位置。
     pub fn placement_offset(&self)->f32 {
@@ -4225,6 +4257,10 @@ impl App {
                 if right>left {
                     // Windows 没有「抓手」光标，Grab 会变成四向箭头；保持普通箭头，改用岛体内的把手提示。
                     let response=base.hit_drag(left,4.0,right-left,26.0,"island-position").on_hover_text(crate::tr!("按住拖动位置", "Drag to move"));
+                    if response.clicked() && self.interaction.grip_clicked(self.t,response.interact_pointer_pos().unwrap_or(response.rect.center())) {
+                        self.interaction.pause();self.hold_open=false;self.forced_open_until=0.0;
+                        self.open=false;self.hover_lock=true;self.hover_since=None;
+                    }
                     let (_,press)=base.hover_t(&response);
                     // 展开时保留淡把手；悬停后加亮，按下立即反馈。
                     let dwell=(if response.hovered() {self.t-*self.grip_hover_since.get_or_insert(self.t)}else{self.grip_hover_since=None;0.0}) as f32;
@@ -4340,7 +4376,7 @@ impl App {
         if reveal>0.004 {self.shared_header(&base.faded(reveal),base.origin.x+PW/2.0,1.0,reveal,env,None);}
     }
 
-    fn update_pet(&mut self, env: &Env, cx: f32, top:f32) {
+    fn update_pet(&mut self, env: &Env, cx: f32, top:f32, pressed:bool) {
         let cx=cx+self.resident.position(bar::PET);
         let idle = self.idle_for();
         if self.pet.last_idle >= self.opts.pet_idle && idle < 1.0
@@ -4349,6 +4385,7 @@ impl App {
         }
         self.pet.last_idle = idle;
         self.pet.hovered = env.cursor.is_some_and(|p| (p.x-cx).abs() <= BAR_W/2.0+24.0 && (top..top+70.0).contains(&p.y));
+        self.interaction.press=anim::approach(self.interaction.press,if self.interaction.config.press_feedback && bar::animations_enabled() && self.pet.hovered && pressed {1.0}else{0.0},18.0,self.dt);
         self.pet.worried = self.settings.show_battery && env.battery.is_some_and(|v|v<=20) && !env.charging || env.network == Some(false);
         let allowed = self.pet_enabled();
         if !allowed { self.pet.reaction = None; self.pet.waking_until = 0.0; self.pet.expressions.clear(); }

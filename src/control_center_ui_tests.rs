@@ -511,7 +511,9 @@ fn control_center_new_controls_fit_all_docks_and_render_device_previews() {
                     "control-center-frame-rate",
                 ],
                 View::Workbench => &["workbench-images", "workbench-system-controls", "workbench-tasks"],
-                View::AiAssistant => &["ai-generate"],
+                View::Extras => &["extras-interaction","extras-market","extras-subtitles"],
+                View::Interaction => &["island-liquid-toggle","island-press-toggle"],
+                View::Market | View::Subtitles => &[],
                 View::Displays => &["control-displays-refresh", "control-center-brightness"],
                 View::Wifi => &[
                     "control-wifi-location",

@@ -513,7 +513,10 @@ impl App {
         let view = self.controls.view;
         let title = match view {
             View::Workbench => crate::tr!("工作台", "Workbench"),
-            View::AiAssistant => crate::tr!("AI 操作助手", "AI Assistant"),
+            View::Extras => crate::tr!("更多功能", "More tools"),
+            View::Interaction => crate::tr!("灵动交互", "Island interaction"),
+            View::Market => crate::tr!("自选行情", "Market watch"),
+            View::Subtitles => crate::tr!("实时日语字幕", "Live Japanese subtitles"),
             View::Home => crate::tr!("控制中心", "Control Center"),
             View::Displays => crate::tr!("屏幕亮度", "Display brightness"),
             View::Wifi => "Wi-Fi",
@@ -527,12 +530,12 @@ impl App {
         c.text(38.0, 25.0, title, 18.0, W::Bold, theme::WHITE, H::Left);
         let back = c
             .hit(9.0, 6.0, 26.0, 25.0, "control-center-back")
-            .on_hover_text(if view == View::Images && self.image_tools.return_view == View::AiAssistant {
-                crate::tr!("返回 AI 助手", "Back to AI Assistant")
-            } else if view == View::Images && self.image_tools.return_view == View::Home {
+            .on_hover_text(if view == View::Images && self.image_tools.return_view == View::Home {
                 crate::tr!("返回控制中心", "Back to Control Center")
-            } else if matches!(view, View::Images | View::AiAssistant) || view == View::Home && self.workbench_return {
+            } else if view == View::Extras && self.workbench_return || view == View::Images || view == View::Home && self.workbench_return {
                 crate::tr!("返回工作台", "Back to Workbench")
+            } else if matches!(view,View::Market|View::Interaction|View::Subtitles) {
+                crate::tr!("返回更多功能", "Back to more tools")
             } else if view == View::Home || view == View::Workbench {
                 crate::tr!("返回原页面", "Back to previous page")
             } else if view == View::SystemMemory {
@@ -542,7 +545,9 @@ impl App {
         if c.live && back.clicked() {
             self.controls.show(if view == View::Images {
                 self.image_tools.return_view
-            } else if self.workbench_return && matches!(view, View::Home | View::AiAssistant) {
+            } else if matches!(view,View::Market|View::Interaction|View::Subtitles) {
+                View::Extras
+            } else if self.workbench_return && matches!(view,View::Home|View::Extras) {
                 View::Workbench
             } else if view == View::SystemMemory {
                 View::Memory
@@ -555,10 +560,16 @@ impl App {
             }
             return;
         }
+        if matches!(view,View::Home|View::Workbench) && button(c,if view==View::Home{245.0}else{315.0},6.0,61.0,"更多功能","island-extras-entry",true) {
+            self.controls.show(View::Extras);return;
+        }
         if view != View::Home {
             match view {
                 View::Workbench => self.draw_workbench(c, env, cmds),
-                View::AiAssistant => self.draw_ai_assistant(c, cmds),
+                View::Extras => self.draw_island_extras(c),
+                View::Interaction => self.draw_island_interaction(c),
+                View::Market => self.draw_market_watch(c,cmds),
+                View::Subtitles => self.draw_live_subtitles(c,cmds),
                 View::Displays => self.control_displays(c, cmds),
                 View::Wifi => self.control_wifi(c, cmds),
                 View::Memory => self.control_memory(c, cmds),

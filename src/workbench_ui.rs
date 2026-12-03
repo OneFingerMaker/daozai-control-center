@@ -39,43 +39,38 @@ fn surface(c: &Card, bounds: [f32; 4], id: &str, primary: bool) -> egui::Respons
 
 impl App {
     pub(crate) fn draw_workbench(&mut self, c: &Card, env: &Env, cmds: &mut Vec<Cmd>) {
-        for (x, title, caption, id, ai) in [
-            (
-                43.0,
-                crate::tr!("图片处理", "Image tools"),
-                crate::tr!("打码、压缩、转换", "Redact, compress, convert"),
-                "workbench-images",
-                false,
-            ),
-            (
-                214.0,
-                crate::tr!("AI 操作助手", "AI Assistant"),
-                crate::tr!("先看计划，再执行", "Review a plan, then run"),
-                "workbench-ai-assistant",
-                true,
-            ),
-        ] {
-            let response = surface(c, [x, 42.0, 162.0, 54.0], id, ai);
-            c.text(x + 12.0, 64.0, title, 13.5, W::Bold, theme::WHITE, H::Left);
-            c.text(
-                x + 12.0,
-                84.0,
-                &c.fit(caption, 10.0, W::Regular, 138.0),
-                10.0,
+        let image = surface(c, [43.0, 42.0, 333.0, 54.0], "workbench-images", true);
+        c.text(
+            57.0,
+            64.0,
+            crate::tr!("图片处理", "Image tools"),
+            16.0,
+            W::Bold,
+            theme::WHITE,
+            H::Left,
+        );
+        c.text(
+            57.0,
+            84.0,
+            &c.fit(
+                crate::tr!(
+                    "打码、压缩、PNG / JPEG / WebP 转换",
+                    "Redact, compress and convert PNG / JPEG / WebP"
+                ),
+                10.5,
                 W::Regular,
-                theme::GRAY,
-                H::Left,
-            );
-            let (hover, press) = c.hover_t(&response);
-            paint::chevron(c, x + 146.0, 62.0, 1.0, hover, press);
-            if c.live && response.clicked() {
-                if ai {
-                    self.show_ai_assistant();
-                } else {
-                    self.show_image_tools();
-                }
-                return;
-            }
+                278.0,
+            ),
+            10.5,
+            W::Regular,
+            theme::GRAY,
+            H::Left,
+        );
+        let (hover, press) = c.hover_t(&image);
+        paint::chevron(c, 354.0, 69.0, 1.0, hover, press);
+        if c.live && image.clicked() {
+            self.show_image_tools();
+            return;
         }
 
         if let Some(output) = self.image_tools.latest_output() {

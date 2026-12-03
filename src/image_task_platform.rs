@@ -16,7 +16,21 @@ pub fn copy_image(path: &Path) -> Result<(), String> {
     let (dib_v5, dib) = dib_bytes(rgba.width(), rgba.height(), rgba.as_raw())?;
     drop(rgba);
     let file_drop = file_drop_bytes(path)?;
-    win::write_clipboard(&dib_v5, &dib, &file_drop)
+    win::write_clipboard(&dib_v5, &dib, Some(&file_drop), None)
+}
+
+/// Copy an already validated history attachment in one marked transaction.
+/// The bitmap and PNG have no file-drop reference, so removing a history item
+/// later cannot leave another application's paste pointing at a deleted file.
+#[cfg(windows)]
+pub(crate) fn copy_history_image(pixels: &image::RgbaImage, png: &[u8]) -> Result<(), String> {
+    let (v5, dib) = dib_bytes(pixels.width(), pixels.height(), pixels.as_raw())?;
+    win::write_clipboard(&v5, &dib, None, Some(png))
+}
+
+#[cfg(not(windows))]
+pub(crate) fn copy_history_image(_pixels: &image::RgbaImage, _png: &[u8]) -> Result<(), String> {
+    Err("图片剪贴板复制仅支持 Windows".into())
 }
 
 #[cfg(not(windows))]
@@ -243,7 +257,12 @@ mod win {
         }
     }
 
-    pub(super) fn write_clipboard(v5: &[u8], legacy: &[u8], file: &[u8]) -> Result<(), String> {
+    pub(super) fn write_clipboard(
+        v5: &[u8],
+        legacy: &[u8],
+        file: Option<&[u8]>,
+        history_png: Option<&[u8]>,
+    ) -> Result<(), String> {
         // OpenClipboard(NULL) + EmptyClipboard has no owner. Use an invisible
         // native window on this worker; no delayed rendering/message loop is used.
         let owner = ClipboardOwner {
@@ -274,6 +293,14 @@ mod win {
         raw::empty().map_err(
             |error| crate::tr!("无法清空剪贴板：{}", "Could not clear the clipboard: {}"; error),
         )?;
+        if history_png.is_some() {
+            let marker = clipboard_win::register_format(crate::clipboard::HISTORY_COPY_FORMAT)
+                .ok_or("无法注册历史复制标记")?;
+            // Write the marker before any pixels. Even a partially failed copy
+            // must not promote or duplicate a history row when the listener wakes.
+            raw::set_without_clear(marker.get(), &[1])
+                .map_err(|_| "无法标记历史图片复制".to_owned())?;
+        }
         // clipboard-win allocates movable HGLOBAL memory, unlocks before setting,
         // transfers ownership only on success, and frees its allocation on failure.
         raw::set_without_clear(formats::CF_DIBV5, v5).map_err(
@@ -282,9 +309,16 @@ mod win {
         raw::set_without_clear(formats::CF_DIB, legacy).map_err(|error| {
             crate::tr!("图片已复制，但旧版软件兼容格式写入失败：{}", "The image was copied, but the legacy image format could not be written: {}"; error)
         })?;
-        raw::set_without_clear(formats::CF_HDROP, file).map_err(|error| {
-            crate::tr!("图片已复制，但文件粘贴格式写入失败：{}", "The image was copied, but the file paste format could not be written: {}"; error)
-        })?;
+        if let Some(png) = history_png {
+            let format = clipboard_win::register_format("PNG").ok_or("无法注册 PNG 剪贴板格式")?;
+            raw::set_without_clear(format.get(), png)
+                .map_err(|_| "图片已复制，但 PNG 格式写入失败".to_owned())?;
+        }
+        if let Some(file) = file {
+            raw::set_without_clear(formats::CF_HDROP, file).map_err(|error| {
+                crate::tr!("图片已复制，但文件粘贴格式写入失败：{}", "The image was copied, but the file paste format could not be written: {}"; error)
+            })?;
+        }
         Ok(())
     }
 }

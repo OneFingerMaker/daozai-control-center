@@ -62,7 +62,7 @@ impl App {
         if self.pomo.running { items.push(SideItem::Focus); }
         items.extend(self.quota_side_items().into_iter().map(|(index, h)| SideItem::Quota(index, h)));
         if self.notification_bell().is_some() { items.push(SideItem::Bell); }
-        if self.background_task_badge().is_some() { items.push(SideItem::ImageTasks); }
+        if self.image_tools.badge().is_some() { items.push(SideItem::ImageTasks); }
         #[cfg(feature="sdk-js")]
         items.extend((0..self.pinned_displays.len()).map(SideItem::Pinned));
         if !self.settings.resident_order.is_empty() {

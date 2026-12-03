@@ -37,7 +37,7 @@ impl crate::app::App {
         layout.add_performance(performance_width);
         let wireless_width=self.wireless_bar_width();
         layout.append_bluetooth(if wireless_width>0.0 {wireless_width}else{24.0});
-        let image_task_badge=self.background_task_badge();
+        let image_task_badge=self.image_tools.badge();
         layout.append_image_tasks();
         #[cfg(feature="sdk-js")]
         layout.append_pinned(

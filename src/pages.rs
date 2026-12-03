@@ -886,15 +886,20 @@ impl App {
 
     // ================= 剪贴板（置物架第二个分栏） =================
     fn page_clipboard(&mut self, c: &Card, header: &Card, _env: &Env, _cmds: &mut Vec<Cmd>) {
+        if let Some(result)=self.clipboard.poll_image_copy() {
+            self.say(match result {Ok(())=>crate::tr!("图片已复制", "Image copied").to_owned(),Err(error)=>error});
+        }
+        if self.clipboard.copy_pending(){c.ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));}
         if !self.settings.clipboard_history {
             c.dashed(42.0, 32.0, 335.0, 91.0, 12.0, 1.2, Color32::from_gray(70), 0.0);
             c.text(209.5, 66.0, crate::tr!("剪贴板记录已关闭", "Clipboard history is off"), 12.0, W::Semibold, theme::WHITE, H::Center);
-            c.text(209.5, 82.0, crate::tr!("开启后，最近复制的文字会出现在这里", "Turn it on to see recently copied text"), size::TINY, W::Regular, theme::GRAY, H::Center);
+            c.text(209.5, 82.0, crate::tr!("开启后，最近复制的文字与图片会出现在这里", "Turn it on to see copied text and images"), size::TINY, W::Regular, theme::GRAY, H::Center);
             let (r, bc) = capsule(c, 179.5, 92.0, 60.0, 20.0, "clip-enable", theme::BTN, theme::BTN_HOVER);
             bc.centered_text(209.5, 102.0, crate::tr!("开启", "Turn on"), size::SMALL, W::Semibold, theme::WHITE, H::Center);
             if r.clicked() { self.settings.clipboard_history = true; self.clipboard.set_enabled(true); self.settings.save(); }
             return;
         }
+        self.clipboard.prune_assets();
         let items = self.clipboard.lock().items.clone();
         let n = items.len();
         let recent = items.iter().filter(|clip| !clip.pinned).count();
@@ -932,7 +937,7 @@ impl App {
         if n == 0 {
             c.dashed(42.0, 32.0, 335.0, 91.0, 12.0, 1.2, Color32::from_gray(70), 0.0);
             paint::clipboard_glyph(c, 209.5, 58.0, 22.0, Color32::from_gray(200), Color32::from_gray(80));
-            c.text(209.5, 93.0, crate::tr!("复制的文字会出现在这里", "Copied text appears here"), 12.0, W::Semibold, theme::WHITE, H::Center);
+            c.text(209.5, 93.0, crate::tr!("复制的文字与图片会出现在这里", "Copied text and images appear here"), 12.0, W::Semibold, theme::WHITE, H::Center);
             c.text(209.5, 108.0, crate::tr!("记录保存在本机，重新打开仍可查看", "History is saved on this device"), size::TINY, W::Regular, theme::GRAY, H::Center);
             return;
         }
@@ -949,7 +954,11 @@ impl App {
         let mut action: Option<(usize, u8)> = None; // 0 复制 1 固定 2 删除
         for (row, (index, clip)) in items.iter().enumerate().skip(self.clip_first).take(CLIP_ROWS).enumerate() {
             let y = 44.0 + row as f32 * 22.5;
-            let r = c.hit(48.0, y - 10.0, 323.0, 20.0, ("clip", index, clip.text.len(), clip.at.as_str()));
+            let r = if let Some(image)=&clip.image {
+                c.hit(48.0,y-10.0,323.0,20.0,("clip-image",image.file.as_str()))
+            } else {
+                c.hit(48.0, y - 10.0, 323.0, 20.0, ("clip", index, clip.text.len(), clip.at.as_str()))
+            };
             let (h, _) = c.hover_t(&r);
             if h > 0.01 {
                 c.fill(48.0, y - 10.0, 323.0, 20.0, 7.0, Color32::from_white_alpha((12.0 * h) as u8));
@@ -959,30 +968,62 @@ impl App {
             } else {
                 c.circle(58.0, y, 2.2, Color32::from_gray(110));
             }
-            let text = c.fit(&crate::clipboard::preview(&clip.text), size::BODY, W::Regular, 210.0);
-            c.text(68.0, y + 3.8, &text, size::BODY, W::Regular, Color32::from_gray(235), H::Left);
+            if let Some(image)=&clip.image {
+                let area=c.rect(68.0,y-9.0,28.0,18.0);
+                c.fill(68.0,y-9.0,28.0,18.0,3.0,theme::BTN);
+                if let Some(texture)=self.clipboard.thumbnail(image,c.ui.ctx()) {
+                    crate::skin_paint::mark_colored(texture.id());
+                    let size=texture.size_vec2();let ratio=(area.width()/size.x).min(area.height()/size.y);
+                    let rect=Rect::from_center_size(area.center(),size*ratio);
+                    c.painter.image(texture.id(),rect,Rect::from_min_max(Pos2::ZERO,egui::pos2(1.0,1.0)),Color32::WHITE);
+                } else {c.centered_text(82.0,y,crate::tr!("图", "Img"),9.0,W::Regular,theme::GRAY,H::Center);}
+                let text=c.fit(&image.summary(),size::BODY,W::Regular,178.0);
+                c.text(103.0,y+3.8,&text,size::BODY,W::Regular,Color32::from_gray(235),H::Left);
+            }else{
+                let text = c.fit(&crate::clipboard::preview(&clip.text), size::BODY, W::Regular, 210.0);
+                c.text(68.0, y + 3.8, &text, size::BODY, W::Regular, Color32::from_gray(235), H::Left);
+            }
             c.text(318.0, y + 3.5, &clip.at, size::TINY, W::Regular, theme::DIM, H::Right);
-            let tip: String = clip.text.chars().take(400).collect();
+            let tip: String = clip.image.as_ref().map(|image|format!("{} {}",crate::tr!("图片", "Image"),image.summary())).unwrap_or_else(||clip.text.chars().take(400).collect());
             let r = r.on_hover_text(crate::tr!("{tip}{ellipses}\n点击复制", "{tip}{ellipses}\nClick to copy"; ellipses=if clip.text.chars().count()>400 { "…" } else { "" }));
-            let pin = c.hit(323.0, y - 9.0, 18.0, 18.0, ("clip-pin", index)).on_hover_text(if clip.pinned { crate::tr!("取消固定", "Unpin") } else { crate::tr!("固定（清空时保留）", "Pin to keep when clearing history") });
+            let pin = if let Some(image)=&clip.image {
+                c.hit(323.0,y-9.0,18.0,18.0,("clip-image-pin",image.file.as_str()))
+            } else {
+                c.hit(323.0,y-9.0,18.0,18.0,("clip-pin",index))
+            }.on_hover_text(if clip.pinned { crate::tr!("取消固定", "Unpin") } else { crate::tr!("固定（清空时保留）", "Pin to keep when clearing history") });
             paint::pin(c, 332.0, y, 9.0, if clip.pinned || pin.hovered() { theme::BLUE } else { theme::GRAY });
-            let delete = c.hit(345.0, y - 9.0, 17.0, 18.0, ("clip-delete", index)).on_hover_text(crate::tr!("删除这条记录", "Delete item"));
+            let delete = if let Some(image)=&clip.image {
+                c.hit(345.0,y-9.0,17.0,18.0,("clip-image-delete",image.file.as_str()))
+            } else {
+                c.hit(345.0,y-9.0,17.0,18.0,("clip-delete",index))
+            }.on_hover_text(crate::tr!("删除这条记录", "Delete item"));
             paint::close(c, 353.5, y, 2.4, theme::GRAY);
-            if delete.clicked() { action = Some((index, 2)); }
-            else if pin.clicked() { action = Some((index, 1)); }
-            else if r.clicked() { action = Some((index, 0)); }
+            // egui resolves release against the previous frame's rectangles.
+            // A new image can move this row in the very frame of pointer-up.
+            let current_click=|response:&egui::Response|response.clicked()
+                && (clip.image.is_none() || response.interact_pointer_pos().is_none_or(|point|response.interact_rect.contains(point)));
+            if current_click(&delete) { action = Some((index, 2)); }
+            else if current_click(&pin) { action = Some((index, 1)); }
+            else if current_click(&r) { action = Some((index, 0)); }
         }
         match action {
             Some((index, 0)) => {
-                #[cfg(windows)]
-                self.say(if crate::clipboard::copy_history(&items[index].text) { crate::tr!("已复制", "Copied") } else { crate::tr!("复制失败，请重试", "Couldn't copy. Try again.") });
-                #[cfg(not(windows))]
-                _cmds.push(Cmd::Copy(items[index].text.clone()));
+                if let Some(image)=&items[index].image {
+                    match self.clipboard.begin_image_copy(image,c.ui.ctx()) {
+                        Ok(())=>self.say(crate::tr!("正在复制图片…", "Copying image…")),Err(error)=>self.say(error),
+                    }
+                }else{
+                    #[cfg(windows)]
+                    self.say(if crate::clipboard::copy_history(&items[index].text) { crate::tr!("已复制", "Copied") } else { crate::tr!("复制失败，请重试", "Couldn't copy. Try again.") });
+                    #[cfg(not(windows))]
+                    _cmds.push(Cmd::Copy(items[index].text.clone()));
+                }
             }
             Some((index, 1)) => {
-                if !self.clipboard.lock().toggle_pin(index) { self.say(crate::tr!("最多固定 {max} 条", "Up to {max} pinned items"; max=crate::clipboard::MAX_PINNED)); }
+                let pinned={let mut history=self.clipboard.lock();history.index_of(&items[index]).map(|i|history.toggle_pin(i)).unwrap_or(true)};
+                if !pinned { self.say(crate::tr!("最多固定 {max} 条", "Up to {max} pinned items"; max=crate::clipboard::MAX_PINNED)); }
             }
-            Some((index, _)) => { self.clipboard.lock().remove(index); }
+            Some((index, _)) => { let mut history=self.clipboard.lock();if let Some(i)=history.index_of(&items[index]){history.remove(i);} }
             None => {}
         }
     }
