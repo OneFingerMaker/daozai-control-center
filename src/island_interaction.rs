@@ -350,13 +350,38 @@ mod tests {
     #[test]
     fn liquid_respects_all_edges_disable_and_system_animation_preference() {
         for dock in Dock::ALL {
-            let mut s = State::new(Config::default());
-            for i in 0..40 {
-                s.update(dock, 50., true, i as f64 / 60., 1. / 60., true);
+            for distance in [50., 140.] {
+                for (liquid_drag, animations) in [(true, false), (false, true)] {
+                    let mut s = State::new(Config::default());
+                    for i in 0..40 {
+                        s.update(dock, distance, true, i as f64 / 60., 1. / 60., true);
+                    }
+                    assert!(s.offset(dock).dot(inward(dock)) > 5.);
+                    assert_eq!(s.connected, distance < 100.);
+                    s.config.liquid_drag = liquid_drag;
+                    s.update(dock, distance, true, 1., 1. / 60., animations);
+                    assert_eq!(s.gap(), 0.);
+                    assert_eq!(s.offset(dock), Vec2::ZERO);
+                    assert!(!s.animating(1.));
+                    let ctx = egui::Context::default();
+                    let output = ctx.run(egui::RawInput::default(), |ctx| {
+                        let painter = ctx.layer_painter(egui::LayerId::new(
+                            egui::Order::Foreground,
+                            egui::Id::new("disabled-liquid"),
+                        ));
+                        assert!(s.paint(
+                            &painter,
+                            Rect::from_min_size(Pos2::ZERO, Vec2::splat(512.)),
+                            Rect::from_min_size(Pos2::new(100., 100.), Vec2::new(160., 80.)),
+                            dock,
+                            Color32::BLACK,
+                            1.,
+                        ).is_none());
+                    });
+                    assert!(output.shapes.is_empty(),
+                        "{dock:?}: distance={distance}, liquid_drag={liquid_drag}, animations={animations}");
+                }
             }
-            assert!(s.offset(dock).dot(inward(dock)) > 5.);
-            s.update(dock, 50., true, 1., 1. / 60., false);
-            assert_eq!(s.gap(), 0.);
         }
     }
     #[test]
