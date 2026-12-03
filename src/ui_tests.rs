@@ -10,6 +10,8 @@ mod workbench;
 mod island_experience;
 #[path="music_experience_ui_tests.rs"]
 mod music_experience;
+#[path="taskbar_ui_tests.rs"]
+mod taskbar;
 #[path="clipboard_history_ui_tests.rs"]
 mod clipboard_history;
 #[path="messenger/ui_tests.rs"]
