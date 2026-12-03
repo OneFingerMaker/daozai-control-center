@@ -1,12 +1,20 @@
-name: Windows 手动检查与测试版发布
+name: Windows 手动检查与版本发布
 on:
   workflow_dispatch:
     inputs:
       confirm_build:
-        description: 已确认从 main 构建并发布 Windows 测试安装包
+        description: 已确认从 main 构建并发布所选渠道的 Windows 安装包
         required: true
         type: boolean
         default: false
+      release_channel:
+        description: 发布渠道（正式版使用 Cargo 版本标签）
+        required: true
+        type: choice
+        default: testing
+        options:
+          - testing
+          - stable
 permissions:
   contents: read
 concurrency:
@@ -57,10 +65,13 @@ jobs:
         with:
           python-version: '3.12'
       - name: 验证发布构建与打包
+        env:
+          RELEASE_CHANNEL: ${{ inputs.release_channel }}
         shell: pwsh
         run: |
           $compiler = ./scripts/get-nsis.ps1 -Directory $env:RUNNER_TEMP
-          ./scripts/package.ps1 -NsisCompiler $compiler -Preview
+          if ($env:RELEASE_CHANNEL -notin @('stable', 'testing')) { throw '未知发布渠道' }
+          ./scripts/package.ps1 -NsisCompiler $compiler -Preview:($env:RELEASE_CHANNEL -eq 'testing')
       - name: 验证正式程序的诊断归档
         shell: pwsh
         run: ./tests/diagnostics_archive.ps1
@@ -70,10 +81,15 @@ jobs:
       - name: 记录构建来源与更新说明
         shell: pwsh
         env:
+          RELEASE_CHANNEL: ${{ inputs.release_channel }}
           BUILD_COMMIT: ${{ github.sha }}
           BUILD_RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          @("commit=$env:BUILD_COMMIT", "run=$env:BUILD_RUN", 'target=x86_64-pc-windows-msvc', 'features=sdk-js,sdk-material', 'channel=testing', 'bundled_wireless_component=yes') | Set-Content dist/BUILD-INFO.txt -Encoding utf8
+          if ($env:RELEASE_CHANNEL -notin @('stable', 'testing')) { throw '未知发布渠道' }
+          $manifest = Get-Content Cargo.toml -Raw
+          if ($manifest -notmatch '(?m)^version = "([0-9]+\.[0-9]+\.[0-9]+)"\r?$') { throw '无效版本号' }
+          $version = $Matches[1]
+          @("commit=$env:BUILD_COMMIT", "version=$version", "run=$env:BUILD_RUN", 'target=x86_64-pc-windows-msvc', 'features=sdk-js,sdk-material', "channel=$env:RELEASE_CHANNEL", 'bundled_wireless_component=yes') | Set-Content dist/BUILD-INFO.txt -Encoding utf8
           $document = Get-Content docs/RELEASE_NOTES.md -Raw -Encoding utf8
           $start = '<!-- release-notes:start -->'
           $end = '<!-- release-notes:end -->'
@@ -114,7 +130,7 @@ jobs:
           ./tests/update_installer.ps1
           exit 0
   publish:
-    name: 发布 Windows 测试版
+    name: 发布 Windows 版本
     needs: [test, installer]
     if: github.repository == 'OneFingerMaker/daozai-control-center' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.confirm_build
     runs-on: ubuntu-latest
@@ -131,6 +147,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          RELEASE_CHANNEL: ${{ inputs.release_channel }}
           SOURCE_SHA: ${{ github.sha }}
           RUN_NUMBER: ${{ github.run_number }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
@@ -140,16 +157,35 @@ jobs:
           cd dist
           # PowerShell writes CRLF; strip carriage returns before Linux checksums.
           tr -d '\r' < SHA256SUMS.txt | sha256sum --check -
-          tag="windows-test-${RUN_NUMBER}-${RUN_ATTEMPT}"
+          version="$(tr -d '\r' < BUILD-INFO.txt | sed -nE 's/^version=([0-9]+\.[0-9]+\.[0-9]+)$/\1/p')"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Invalid build version'; exit 1; }
+          grep -Fxq "channel=${RELEASE_CHANNEL}" <(tr -d '\r' < BUILD-INFO.txt)
+          case "$RELEASE_CHANNEL" in
+            stable)
+              tag="v${version}"
+              title="Daozai Control Center v${version}"
+              channel_label="正式版"
+              flags=(--prerelease=false)
+              latest=true
+              ;;
+            testing)
+              tag="windows-test-${RUN_NUMBER}-${RUN_ATTEMPT}"
+              title="Windows 测试版 #${RUN_NUMBER}.${RUN_ATTEMPT}"
+              channel_label="测试版"
+              flags=(--prerelease)
+              latest=false
+              ;;
+            *) echo 'Unknown release channel'; exit 1 ;;
+          esac
           test -s RELEASE-NOTES.md
-          cat > release-notes.md <<EOF
-          Windows x64 测试版。安装请下载 Daozai-Setup-*.exe；免安装使用请选择 ZIP。
+          cat > release-body.md <<EOF
+          Daozai Control Center v${version} · Windows x64 ${channel_label}。安装请下载 Daozai-Setup-*.exe；免安装使用请选择 ZIP。
 
           [功能与使用说明](https://github.com/${GH_REPO}/blob/${SOURCE_SHA}/docs/USAGE.md) · [版本记录](https://github.com/${GH_REPO}/blob/${SOURCE_SHA}/docs/RELEASE_NOTES.md)
 
           EOF
-          cat RELEASE-NOTES.md >> release-notes.md
-          cat >> release-notes.md <<EOF
+          cat RELEASE-NOTES.md >> release-body.md
+          cat >> release-body.md <<EOF
 
           ### 安装与保留功能
 
@@ -157,14 +193,14 @@ jobs:
           - 保留系统控制、媒体、通知、邮件、日程、AI 额度与 Codex 任务插件；移除项见上方更新说明。
           - 无线电量增强组件随包内置。
           - 安装前退出正在运行的岛仔；安装沿用原岛仔安装位置与配置。
-          - 测试版更新请从本仓库 Releases 下载；系统亮度、Wi-Fi 等硬件效果需在你的 Windows 电脑上确认。
+          - 正式版仅检查本仓库正式更新；测试版请从本仓库 Releases 下载。任务栏与硬件效果需在你的 Windows 电脑上确认。
           - 构建未做代码签名。
 
           源码：${SOURCE_SHA}
           构建记录：${RUN_URL}
-          回退：从 Releases 下载上一份测试版并重新安装，卸载保留用户数据。
+          回退：从 Releases 下载此前版本并重新安装，卸载保留用户数据。
           EOF
-          gh release create "$tag" ./*.exe ./*.zip SHA256SUMS.txt BUILD-INFO.txt RELEASE-NOTES.md --target "$SOURCE_SHA" --title "Windows 测试版 #${RUN_NUMBER}.${RUN_ATTEMPT}" --notes-file release-notes.md --prerelease --draft
-          gh release edit "$tag" --draft=false --latest=false
+          gh release create "$tag" ./*.exe ./*.zip SHA256SUMS.txt BUILD-INFO.txt RELEASE-NOTES.md --target "$SOURCE_SHA" --title "$title" --notes-file release-body.md "${flags[@]}" --draft
+          gh release edit "$tag" --draft=false --latest="$latest"
           release_url="$(gh release view "$tag" --json url --jq .url)"
-          printf '### Windows 测试版已发布\n\n[下载安装包](%s)\n' "$release_url" >> "$GITHUB_STEP_SUMMARY"
+          printf '### Windows 版本已发布\n\n[下载安装包](%s)\n' "$release_url" >> "$GITHUB_STEP_SUMMARY"

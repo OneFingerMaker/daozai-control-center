@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/OneFingerMaker/daozai-control-center/releases/tag/windows-test-9-1"><img alt="当前版本 v0.6.75 测试版" src="https://img.shields.io/badge/版本-v0.6.75%20测试版-65e2c5?style=flat-square&labelColor=17212f"></a>
+  <a href="https://github.com/OneFingerMaker/daozai-control-center/releases/tag/v1.0.0"><img alt="当前版本 v1.0.0 正式版" src="https://img.shields.io/badge/版本-v1.0.0%20正式版-65e2c5?style=flat-square&labelColor=17212f"></a>
   <img alt="Windows 10 / 11 x64" src="https://img.shields.io/badge/平台-Windows%2010%20%2F%2011%20x64-7bb8ff?style=flat-square&labelColor=17212f">
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/开源-MIT-ced7e3?style=flat-square&labelColor=17212f"></a>
   <img alt="Rust 与 egui" src="https://img.shields.io/badge/构建-Rust%20%2B%20egui-e5b894?style=flat-square&labelColor=17212f">
@@ -15,8 +15,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/OneFingerMaker/daozai-control-center/releases/download/windows-test-9-1/Daozai-Setup-v0.6.75-x64.exe"><b>下载安装版</b></a> &nbsp; · &nbsp;
-  <a href="https://github.com/OneFingerMaker/daozai-control-center/releases/download/windows-test-9-1/Daozai-v0.6.75-windows-x64.zip">免安装 ZIP</a> &nbsp; · &nbsp;
+  <a href="https://github.com/OneFingerMaker/daozai-control-center/releases/download/v1.0.0/Daozai-Setup-v1.0.0-x64.exe"><b>下载安装版</b></a> &nbsp; · &nbsp;
+  <a href="https://github.com/OneFingerMaker/daozai-control-center/releases/download/v1.0.0/Daozai-v1.0.0-windows-x64.zip">免安装 ZIP</a> &nbsp; · &nbsp;
   <a href="docs/USAGE.md">使用指南</a> &nbsp; · &nbsp;
   <a href="docs/RELEASE_NOTES.md">更新说明</a> &nbsp; · &nbsp;
   <a href="https://github.com/OneFingerMaker/daozai-control-center/issues">反馈问题</a>
@@ -83,17 +83,17 @@
 
 ## 下载与版本
 
-当前提供 **v0.6.75 · Windows x64 测试版 #9.1**。项目持续迭代，真实任务栏、多屏、硬件控制与跨应用交互仍需要设备测试，欢迎提交可复现反馈。
+首个正式版 **v1.0.0 · Windows x64** 正在按确认构建发布。项目持续迭代，真实任务栏、多屏、硬件控制与跨应用交互仍需要设备测试，欢迎提交可复现反馈。
 
 | 获取方式 | 适合场景 |
 | --- | --- |
-| [安装版 EXE](https://github.com/OneFingerMaker/daozai-control-center/releases/download/windows-test-9-1/Daozai-Setup-v0.6.75-x64.exe) | 日常安装或升级，沿用原安装位置与配置。 |
-| [免安装 ZIP](https://github.com/OneFingerMaker/daozai-control-center/releases/download/windows-test-9-1/Daozai-v0.6.75-windows-x64.zip) | 完整解压后运行。 |
-| [发布页与 SHA-256](https://github.com/OneFingerMaker/daozai-control-center/releases/tag/windows-test-9-1) | 查看更新内容、构建来源、校验文件与历史版本。 |
+| [安装版 EXE](https://github.com/OneFingerMaker/daozai-control-center/releases/download/v1.0.0/Daozai-Setup-v1.0.0-x64.exe) | 日常安装或升级，沿用原安装位置与配置。 |
+| [免安装 ZIP](https://github.com/OneFingerMaker/daozai-control-center/releases/download/v1.0.0/Daozai-v1.0.0-windows-x64.zip) | 完整解压后运行。 |
+| [发布页与 SHA-256](https://github.com/OneFingerMaker/daozai-control-center/releases/tag/v1.0.0) | 查看更新内容、构建来源、校验文件与历史版本。 |
 
-Windows 全目标测试 **2112 项通过、0 项失败**；安装升级卸载、诊断归档与包检查通过，发布后已核对下载文件校验值。源码为 `5a07bcf`，随包提供 `BUILD-INFO.txt`。这些自动检查不替代真实任务栏 UIA、自动隐藏、混合 DPI 与截图排除验收。[完整验证记录](docs/RELEASE_NOTES.md)
+本次正式版将重新执行 Windows 全目标测试、安装升级卸载、诊断归档与包校验；通过后补齐实际结果。[完整验证记录](docs/RELEASE_NOTES.md)
 
-程序尚未做代码签名。测试版关闭上游启动自动更新检查，程序内手动更新仍指向上游正式版；**本项目更新请从本仓库 Releases 下载**。默认用户数据目录为 `%APPDATA%\Daozai`，升级和卸载保留用户数据。
+程序尚未做代码签名。v1.0.0 起，程序内检查更新仅使用本仓库的正式版渠道，下载校验大小与 SHA-256；旧测试版用户请从此处下载安装升级。默认用户数据目录为 `%APPDATA%\Daozai`，升级和卸载保留用户数据。
 
 ## 深入了解
 
