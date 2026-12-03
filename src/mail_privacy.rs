@@ -47,6 +47,18 @@ pub fn mask(text:&str,code:&str)->String{
     regex::RegexBuilder::new(&pattern).case_insensitive(true).build().map(|r|r.replace_all(text,"••••••").into_owned()).unwrap_or_else(|_|text.replace(code,"••••••"))
 }
 
+/// A notification may contain several different codes; ambiguous previews stay entirely hidden.
+pub(crate) fn mask_notification(title:&str,body:&str)->(String,String){
+    let Some(code)=crate::otp::extract(title,body,&[]) else{return (title.into(),body.into());};
+    let title=mask(title,&code.text);
+    let body=mask(body,&code.text);
+    if crate::otp::extract(&title,&body,&[]).is_some(){
+        return (crate::tr!("应用通知", "App notification").into(),
+            crate::tr!("收到新通知 · 内容已隐藏", "New notification · Preview hidden").into());
+    }
+    (title,body)
+}
+
 impl Privacy {
     pub fn masked_body(&self,item:&Item)->std::sync::Arc<str>{
         let k=key(item);let mut bodies=self.bodies.borrow_mut();
@@ -118,5 +130,20 @@ mod tests {
         for (text,code) in [("验证码 １２３４５６","123456"),("验证码 12\u{200b}3456","123456"),("验证码 123456","123 456"),("验证码 ＡＢＣ－１２３","ABC-123")] {
             assert_eq!(mask(text,code),"验证码 ••••••","归一化提取出的验证码必须遮住原文");
         }
+    }
+    #[test] fn notification_previews_hide_three_distinct_codes_including_normalized_variants(){
+        for (title,body) in [
+            ("验证码 123456","验证码 654321\n验证码 789012"),
+            ("验证码 １２３４５６","验证码 65\u{200b}4321\n验证码 ７８９０１２"),
+        ]{
+            let (title,body)=mask_notification(title,body);
+            assert!(title=="应用通知"||title=="App notification");
+            assert!(body=="收到新通知 · 内容已隐藏"||body=="New notification · Preview hidden");
+            for code in ["123456","654321","789012","１２３４５６","65\u{200b}4321","７８９０１２"]{
+                assert!(!title.contains(code)&&!body.contains(code));
+            }
+        }
+        assert_eq!(mask_notification("Example App","Ordinary message"),("Example App".into(),"Ordinary message".into()));
+        assert_eq!(mask_notification("Example App","验证码 123456"),("Example App".into(),"验证码 ••••••".into()));
     }
 }

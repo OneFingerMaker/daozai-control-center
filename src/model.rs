@@ -420,6 +420,10 @@ pub struct Settings {
     /// 系统通知的提示音；岛上提醒本身不发声。
     pub sound: bool,
     pub lyrics_enabled:bool,
+    /// Optional local cover ambience; independent of the user's theme and Fluid skin.
+    pub music_cover_tint:bool,
+    pub taskbar_music:bool,
+    pub taskbar_lyrics:bool,
     pub island_lyrics:bool,
     pub island_lyric_style:bool,
     pub expanded_lyric_style:bool,
@@ -472,7 +476,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { display_id: String::new(), language: Language::default(), skin: Skin::GlassDark, island_shape: IslandShape::Notch, glass_blur: true, page_color: None, accent_color: None, glass_opacity: 55, island_size: 100, island_offset: 0, oled_shift: false, dock: Dock::Top, settings_theme: Default::default(), pet: true, minimal: false, browser_minimal: false, avoid_browsers: true, avoid_apps: Vec::new(), visible_pages: [true,false,false,true,true,true,true,true,true,false,true,true], hidden_settings_pages: [false,true,true,false,false,false,false,false,false,false,false,false], page_order: [0,1,2,3,4,5,6,7,8,9,10,11], plugin_page_order: Vec::new(), show_page_shortcuts: true, hide_page_arrows: false, show_clock: true, resident_date: ResidentDate::Off, show_battery: true, show_weather: true, show_performance: true, performance_bar: Default::default(), performance_metrics: 7, control_graphs: 0, frame_rate: Default::default(), screenshot_tool: Default::default(), recording_tool: Default::default(), performance_temperature: false, performance_metric_order: Vec::new(), performance_view: Default::default(), clock_12h: false, clock_period: 0, clock_seconds: false, resident_order: Vec::new(), system_hud: true, input_language_hud: true, bluetooth_notifications: true, show_bluetooth:true, bluetooth_pinned:Vec::new(), bluetooth_resident_style:0, bluetooth_resident_custom:false, bluetooth_battery_notifications:true, read_notifications:false, wechat_notifications:false, wecom_notifications:false, feishu_notifications:false, dingtalk_notifications:false, wechat_tray_open:false, wechat_wake_method:Default::default(), wechat_wake_shortcut:String::new(), qq_only:false, notification_preview:false, notifications: true, system_notify: true, sound: false, lyrics_enabled:true, island_lyrics:false, island_lyric_style:true, expanded_lyric_style:true, lyric_delay_ms:-350, hide_fullscreen: true, exclude_from_capture: false, avoid_top_bar: true, top_bar_on_top: false, focus_minutes: 25, rest_minutes: 5, water_minutes: 45, serving_ml: 250, water_start: 9, water_end: 22, sit_remind: true, sit_minutes: 60, lunch_rest: true, lunch_start: 720, lunch_end: 810, mail_enabled: true, mail_sync_operations:false, mail_code_only_notifications: false, mail_code: true, mail_code_popup: false, mail_code_hide_seconds:60, mail_interval: 120, mail_ics: 15, ignored_mail_events: Vec::new(), calendar_prompt: true, calendar_auto_sync: true, clipboard_history: true, weather_city: String::new(), weather_position: None, weather_saved: Vec::new(), render_compat: false, render_compat_reason: String::new() }
+        Self { display_id: String::new(), language: Language::default(), skin: Skin::GlassDark, island_shape: IslandShape::Notch, glass_blur: true, page_color: None, accent_color: None, glass_opacity: 55, island_size: 100, island_offset: 0, oled_shift: false, dock: Dock::Top, settings_theme: Default::default(), pet: true, minimal: false, browser_minimal: false, avoid_browsers: true, avoid_apps: Vec::new(), visible_pages: [true,false,false,true,true,true,true,true,true,false,true,true], hidden_settings_pages: [false,true,true,false,false,false,false,false,false,false,false,false], page_order: [0,1,2,3,4,5,6,7,8,9,10,11], plugin_page_order: Vec::new(), show_page_shortcuts: true, hide_page_arrows: false, show_clock: true, resident_date: ResidentDate::Off, show_battery: true, show_weather: true, show_performance: true, performance_bar: Default::default(), performance_metrics: 7, control_graphs: 0, frame_rate: Default::default(), screenshot_tool: Default::default(), recording_tool: Default::default(), performance_temperature: false, performance_metric_order: Vec::new(), performance_view: Default::default(), clock_12h: false, clock_period: 0, clock_seconds: false, resident_order: Vec::new(), system_hud: true, input_language_hud: true, bluetooth_notifications: true, show_bluetooth:true, bluetooth_pinned:Vec::new(), bluetooth_resident_style:0, bluetooth_resident_custom:false, bluetooth_battery_notifications:true, read_notifications:false, wechat_notifications:false, wecom_notifications:false, feishu_notifications:false, dingtalk_notifications:false, wechat_tray_open:false, wechat_wake_method:Default::default(), wechat_wake_shortcut:String::new(), qq_only:false, notification_preview:false, notifications: true, system_notify: true, sound: false, lyrics_enabled:true, music_cover_tint:false, taskbar_music:false, taskbar_lyrics:true, island_lyrics:false, island_lyric_style:true, expanded_lyric_style:true, lyric_delay_ms:-350, hide_fullscreen: true, exclude_from_capture: false, avoid_top_bar: true, top_bar_on_top: false, focus_minutes: 25, rest_minutes: 5, water_minutes: 45, serving_ml: 250, water_start: 9, water_end: 22, sit_remind: true, sit_minutes: 60, lunch_rest: true, lunch_start: 720, lunch_end: 810, mail_enabled: true, mail_sync_operations:false, mail_code_only_notifications: false, mail_code: true, mail_code_popup: false, mail_code_hide_seconds:60, mail_interval: 120, mail_ics: 15, ignored_mail_events: Vec::new(), calendar_prompt: true, calendar_auto_sync: true, clipboard_history: true, weather_city: String::new(), weather_position: None, weather_saved: Vec::new(), render_compat: false, render_compat_reason: String::new() }
     }
 }
 
@@ -625,6 +629,9 @@ impl Settings {
                 "system_notify" => s.system_notify = v != "0",
                 "sound" => s.sound = v == "1",
                 "lyrics_enabled" => s.lyrics_enabled=v!="0",
+                "music_cover_tint" => s.music_cover_tint=v=="1",
+                "taskbar_music" => s.taskbar_music=v=="1",
+                "taskbar_lyrics" => s.taskbar_lyrics=v!="0",
                 "island_lyrics" => s.island_lyrics=v=="1",
                 "island_lyric_style" => s.island_lyric_style=v=="1",
                 "expanded_lyric_style" => s.expanded_lyric_style=v=="1",
@@ -751,6 +758,9 @@ impl Settings {
                 ("system_notify".into(), (self.system_notify as u8).to_string()),
                 ("sound".into(), (self.sound as u8).to_string()),
                 ("lyrics_enabled".into(),(self.lyrics_enabled as u8).to_string()),
+                ("music_cover_tint".into(),(self.music_cover_tint as u8).to_string()),
+                ("taskbar_music".into(),(self.taskbar_music as u8).to_string()),
+                ("taskbar_lyrics".into(),(self.taskbar_lyrics as u8).to_string()),
                 ("island_lyrics".into(),(self.island_lyrics as u8).to_string()),
                 ("island_lyric_style".into(),(self.island_lyric_style as u8).to_string()),
                 ("expanded_lyric_style".into(),(self.expanded_lyric_style as u8).to_string()),
@@ -1401,23 +1411,39 @@ mod tests {
     }
 }
 
-/// 仅保存应用标识与开关，不保存通知内容。
+/// 仅保存应用标识、接收开关与正文隐私偏好，不保存通知内容。
 #[derive(Clone,Debug,Default)]
-pub struct NotificationApps {pub items:Vec<(String,String,bool)>}
+pub struct NotificationApps {
+    pub items:Vec<(String,String,bool)>,
+    hidden_previews:std::collections::BTreeSet<String>,
+}
 impl NotificationApps {
     pub fn load()->Self {
         let path=config_dir().join("notification-apps.json");
         let Ok(raw)=fs::read(path) else{return Self::default()};
         let Ok(json)=serde_json::from_slice::<serde_json::Value>(&raw) else{return Self::default()};
-        let items=json.as_array().into_iter().flatten().filter_map(|a|Some((a.get("id")?.as_str()?.to_owned(),a.get("name")?.as_str()?.to_owned(),a.get("enabled")?.as_bool()?))).collect();Self{items}
+        let mut apps=Self::default();
+        for item in json.as_array().into_iter().flatten() {
+            let (Some(id),Some(name),Some(enabled))=(item.get("id").and_then(|v|v.as_str()),item.get("name").and_then(|v|v.as_str()),item.get("enabled").and_then(|v|v.as_bool())) else{continue;};
+            apps.items.push((id.to_owned(),name.to_owned(),enabled));
+            // 旧配置没有此字段时沿用全局正文开关。
+            if item.get("hide_preview").and_then(|v|v.as_bool()).unwrap_or(false){apps.hidden_previews.insert(id.to_owned());}
+        }
+        apps
     }
     pub fn save(&self){
-        let list:Vec<_>=self.items.iter().map(|(id,name,enabled)|serde_json::json!({"id":id,"name":name,"enabled":enabled})).collect();
+        let list:Vec<_>=self.items.iter().map(|(id,name,enabled)|serde_json::json!({"id":id,"name":name,"enabled":enabled,"hide_preview":self.hide_preview(id)})).collect();
         let path=config_dir().join("notification-apps.json");if let Some(parent)=path.parent(){let _=fs::create_dir_all(parent);}if let Ok(data)=serde_json::to_vec(&list){let _=atomic_write(&path,&data);}
     }
     pub fn observe(&mut self,id:&str,name:&str)->bool{
         if let Some(item)=self.items.iter().find(|a|a.0==id){return item.2;}
         let enabled=true;
         self.items.push((id.to_string(),name.to_string(),enabled));self.save();enabled
+    }
+    pub fn hide_preview(&self,id:&str)->bool{self.hidden_previews.contains(id)}
+    /// 正文偏好独立于接收状态，修改它不能重新启用已关闭的应用。
+    pub(crate) fn set_hide_preview(&mut self,id:&str,hide:bool)->bool{
+        if !self.items.iter().any(|item|item.0==id){return false;}
+        if hide{self.hidden_previews.insert(id.to_owned())}else{self.hidden_previews.remove(id)}
     }
 }

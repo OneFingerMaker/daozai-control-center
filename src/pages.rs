@@ -46,9 +46,26 @@ impl App {
         let glassy=self.glassy();
         let glass_gpu=c.live && self.glass_controls_ready();
         let ctx=c.ui.ctx().clone();
-        let playing_t=ctx.animate_bool_with_time(egui::Id::new("np-playing"),np.playing,0.22);
+        let playing_t=if ctx.style().animation_time>0.0 && crate::bar_layout::animations_enabled() {
+            ctx.animate_bool_with_time(egui::Id::new("np-playing"),np.playing,0.22)
+        }else{u8::from(np.playing) as f32};
         let art_size=if with_lyrics {44.0}else{62.0};
         let art_y=if with_lyrics {23.0}else{13.0};
+        let tint=self.music_appearance.tint();
+        // 卡片只承接现有内容，不改变进度条、歌词或底栏的交互位置。
+        let metadata=if with_lyrics {
+            Rect::from_min_max(Pos2::new(94.0,29.0),Pos2::new(228.0,69.0))
+        }else{
+            Rect::from_min_max(Pos2::new(114.0,31.0),Pos2::new(378.0,77.0))
+        };
+        paint::card_surface(c,metadata,11.0,tint);
+        if with_lyrics {
+            paint::card_surface(c,Rect::from_min_max(Pos2::new(240.0,26.0),Pos2::new(382.0,104.0)),12.0,None);
+        }
+        paint::card_surface(c,Rect::from_min_max(Pos2::new(42.0,104.0),Pos2::new(380.0,133.0)),14.5,None);
+        // 封面凹槽与元信息卡片分开，给共享顶栏保留原有的空白。
+        c.fill(41.0,art_y-1.0,art_size+6.0,art_size+6.0,13.0,Color32::from_black_alpha(36));
+        paint::card_surface(c,Rect::from_min_size(Pos2::new(40.0,art_y-4.0),egui::vec2(art_size+8.0,art_size+8.0)),13.0,tint);
         if let Some((image,texture))=&self.music_artwork {
             let [w,h]=image.size;
             let (uw,vh)=if w>h {(h as f32/w as f32,1.0)}else{(1.0,w as f32/h as f32)};
@@ -65,10 +82,14 @@ impl App {
         }
         if glassy && has {
             c.stroke(44.0,art_y,art_size,art_size,10.0,1.2,Color32::from_white_alpha(70));
+        } else {
+            c.stroke(44.0,art_y,art_size,art_size,10.0,0.7,Color32::from_white_alpha(28));
         }
 
         if !has {
             c.text(121.0,47.0,crate::tr!("暂无音乐", "No music playing"),14.0,W::Bold,theme::WHITE,H::Left);
+            let hint=crate::tr!("打开音乐应用，播放一首歌", "Open a music app and play a song");
+            c.text(121.0,64.0,&c.fit(hint,10.0,W::Regular,246.0),10.0,W::Regular,theme::GRAY,H::Left);
         } else {
             let text_x=if with_lyrics {99.0}else{121.0};
             let text_width=if with_lyrics {123.0}else{220.0};
@@ -150,6 +171,14 @@ impl App {
                 c.material_circle_with_role(&response,x,y,radius,role);
             }
             let card=c.scaled(x,y,if glassy {self.glass_control_scale(&response,pressed)}else{1.0-0.1*pressed});
+            if enabled && !glassy && !glass_gpu && self.effective_skin()!=crate::model::Skin::Fluid {
+                if id=="m-play" {
+                    card.circle(x,y,13.0,Color32::from_white_alpha(18));
+                    card.ring(x,y,12.6,0.7,Color32::from_white_alpha(36));
+                } else if id=="m-lyr" && self.show_lyrics {
+                    card.fill(x-w/2.0,y-11.0,w,22.0,11.0,Color32::from_white_alpha(11));
+                }
+            }
             if lens_enabled && glassy && !glass_gpu {
                 paint::glass_disc(&card,x,y,radius,0.16+hover*0.74);
             } else if has && hover>0.01 {

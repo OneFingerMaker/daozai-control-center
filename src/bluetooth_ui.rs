@@ -310,7 +310,7 @@ impl App {
             "电量偏低"=>crate::tr!("电量偏低", "Low battery"),
             _=>event,
         };
-        self.enqueue_alert(crate::extras::Alert{
+        self.enqueue_alert(crate::extras::Alert{notice_id:0,
             source:crate::extras::AlertSource::Internal,title:"蓝牙设备".into(),
             body:format!("{} · {event} · {}",device.name,battery_percent(level,device.reading.as_ref())),page:BLUETOOTH_PAGE,at:self.t,duration:2.6,
             bluetooth:Some((device.kind,true)),meeting:None,unread:None,

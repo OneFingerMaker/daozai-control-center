@@ -45,6 +45,7 @@ impl HealthReminder {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Alert {
+    pub notice_id: u64,
     pub title: String,
     pub source: AlertSource,
     pub body: String,
@@ -437,7 +438,7 @@ impl App {
             title.as_str(),
             "系统音量" | "大写锁定" | "键盘输入语言" | "网络连接" | "电源已连接" | "已切换电池供电" | "蓝牙设备"
         );
-        let a = Alert {
+        let a = Alert {notice_id:0,
             source: AlertSource::Internal,
             title,
             body: body.into(),
@@ -451,7 +452,7 @@ impl App {
         self.enqueue_alert(a, system);
     }
     pub(crate) fn meeting_alert(&mut self, meeting: crate::mail::Meeting, source: String, page: usize) {
-        self.enqueue_alert(Alert {
+        self.enqueue_alert(Alert {notice_id:0,
             source: AlertSource::Internal,
             title: "会议提醒".into(), body: format!("{} · {} · {}", meeting.title, meeting.at, source),
             page, at: self.t, duration: 12.0, bluetooth: None, meeting: Some((meeting, source)), unread: None,
@@ -462,7 +463,7 @@ impl App {
         self.mail.bell_at=Some(self.t);
     }
     pub(crate) fn mail_code_alert(&mut self, account: String, uid: u32, body: String) {
-        self.enqueue_alert(Alert {
+        self.enqueue_alert(Alert {notice_id:0,
             source: AlertSource::MailCode(account,uid), title: "新邮件".into(), body,
             page: crate::app::MAIL_PAGE, at: self.t, duration: 8.0, bluetooth: None, meeting: None, unread: None,
         }, false);
@@ -473,7 +474,7 @@ impl App {
             self.alerts.retain(|a|a.title!="系统音量");
             if self.notice.as_ref().is_some_and(|a|a.title=="系统音量") {self.notice=None;}
         }
-        let a = Alert {
+        let a = Alert {notice_id:0,
             source: AlertSource::Internal,
             title: "蓝牙设备".into(),
             body: if connected { device.summary() } else { format!("{} · 已断开", device.name) },
@@ -485,6 +486,9 @@ impl App {
         self.enqueue_alert(a, false);
     }
     pub(crate) fn enqueue_alert(&mut self, a: Alert, system: bool) {
+        self.enqueue_alert_with_code(a,system,None);
+    }
+    fn enqueue_alert_with_code(&mut self, mut a: Alert, system: bool, code: Option<crate::notification_center::TransientCode>) {
         if a.source==AlertSource::Internal &&
             (reminder_module(&a.title).is_some_and(|page|!self.module_on(page))
                 || mail_invitation(&a.title,&a.body)&&!self.module_on(crate::app::MAIL_PAGE)) {return;}
@@ -493,11 +497,15 @@ impl App {
             self.health_pending[kind as usize]=true;
             crate::model::save_health_pending(self.health_pending);
         }
+        // Legacy internal history remains the self-echo guard; the center preserves sources.
+        if !a.is_hud() || a.title=="蓝牙设备" {a.notice_id=self.notification_center.record(&a,self.t,code);}
+        if matches!(a.source,AlertSource::External(_)) {a.body=a.body.chars().filter(|c|!c.is_control()).take(300).collect();}
         // 通知仅保存在本次运行的内存中。
         if matches!(a.source, AlertSource::Internal | AlertSource::MailCode(..)) {
             self.history.push_front(Alert { source: AlertSource::Internal, ..a.clone() });
         }
         self.history.truncate(50);
+        if self.notification_center.dnd {return;}
         if self.fullscreen_hidden && a.health().is_some(){return;}
         if self.settings.notifications {
             const MAX_PENDING_ALERTS: usize = 8;
@@ -620,7 +628,7 @@ impl App {
         self.mark_messenger(client,unread.pid,unread.window);
         if pending{return;}
         self.notification_bell_at=self.t;self.notification_bell_until=self.t+4.5;
-        self.enqueue_alert(Alert{source:AlertSource::Messenger(client),title:client.name().into(),body:format!("有新消息 · 请到{}查看",client.name()),page:usize::MAX,at:self.t,duration:4.5,bluetooth:None,meeting:None,unread:Some(unread)},false);
+        self.enqueue_alert(Alert{notice_id:0,source:AlertSource::Messenger(client),title:client.name().into(),body:format!("有新消息 · 请到{}查看",client.name()),page:usize::MAX,at:self.t,duration:4.5,bluetooth:None,meeting:None,unread:Some(unread)},false);
     }
     pub fn set_messenger_status(&mut self,client:crate::app::Messenger,status:String){self.messenger_statuses.insert(client,status);}
     pub fn messenger_status(&self,client:crate::app::Messenger)->&str{self.messenger_statuses.get(&client).map(String::as_str).unwrap_or("")}
@@ -641,22 +649,57 @@ impl App {
         if let Some(unread)=unread{self.mark_messenger(unread.source,unread.pid,unread.window);}
         self.notification_bell_at=self.t;
         self.notification_bell_until=self.t+4.5;
-        let title=app.chars().filter(|c|!c.is_control()).take(80).collect();
-        let body=if self.settings.notification_preview {
-            let mut text=body.chars().filter(|c|!c.is_control()).take(300).collect::<String>();
-            if let Some(code)=crate::otp::extract("",&text,&[]) {text=crate::mail_privacy::mask(&text,&code.text);}
-            text
+        let raw=body.chars().take(6000).collect::<String>();
+        let detected=crate::otp::extract("",&raw,&[]);
+        let lifetime=detected.as_ref().and_then(|code|crate::mail_privacy::explicit_lifetime("",&crate::otp::normalize(&raw),&code.text));
+        let mut title=app.chars().filter(|c|!c.is_control()).take(80).collect::<String>();
+        if let Some(code)=&detected {title=crate::mail_privacy::mask(&title,&code.text);}
+        let preview=self.notification_preview_allowed(&id);
+        let body=if preview {
+            let text=raw.chars().filter(|c|!c.is_control() || *c=='\n').collect::<String>();
+            let (safe_title,safe_body)=crate::mail_privacy::mask_notification(&title,&text);
+            title=safe_title;
+            safe_body
         }else{crate::tr!("收到新通知 · 内容已隐藏", "New notification · Preview hidden").into()};
-        self.enqueue_alert(Alert{source:AlertSource::External(id),title,body,page:usize::MAX,at:self.t,duration:4.5,bluetooth:None,meeting:None,unread},false);
+        let code=detected.filter(|_|preview).map(|code|crate::notification_center::TransientCode::new(code.text,self.t,lifetime));
+        self.enqueue_alert_with_code(Alert{notice_id:0,source:AlertSource::External(id),title,body,page:usize::MAX,at:self.t,duration:4.5,bluetooth:None,meeting:None,unread},false,code);
+    }
+    pub(crate) fn notification_preview_allowed(&self,id:&str)->bool{
+        self.settings.notification_preview && !self.notification_apps.hide_preview(id)
+    }
+    /// 收紧隐私后只保留隐藏文案；重新打开预览也不能恢复先前的正文。
+    pub(crate) fn redact_notification_previews(&mut self){
+        let global=self.settings.notification_preview;
+        let apps=&self.notification_apps;
+        let settings=&self.settings;
+        self.notification_center.revoke_codes(|alert|crate::notification_center_runtime::copy_allowed(settings,apps,alert));
+        self.notification_center.redact(|alert|match &alert.source {
+            AlertSource::External(id)=>global && !apps.hide_preview(id),
+            _=>true,
+        });
+        for alert in self.alerts.iter_mut().chain(self.notice.iter_mut()).chain(self.hud_notice.iter_mut()).chain(self.history.iter_mut()) {
+            if let AlertSource::External(id)=&alert.source {
+                if !global || apps.hide_preview(id){alert.body=crate::tr!("收到新通知 · 内容已隐藏", "New notification · Preview hidden").into();}
+            }
+        }
+    }
+    pub(crate) fn set_notification_app_hide_preview(&mut self,id:&str,hide:bool){
+        if self.notification_apps.set_hide_preview(id,hide){
+            self.notification_apps.save();
+            self.redact_notification_previews();
+        }
     }
     pub fn reveal_messenger_notice(&mut self,unread:crate::app::Unread){
         if !unread.source.adapter().dismiss_unread || !self.pending_messengers.contains(&unread){return;}
         let body=if unread.pid==0{crate::tr!("消息账号暂无法确认", "Couldn't identify the account")}else{crate::tr!("暂时无法打开对应窗口", "Couldn't open the window")};
+        if self.notification_dnd() {self.messenger_unavailable(body);return;}
         let source=if unread.source.adapter().capture==crate::messenger::Capture::Taskbar{AlertSource::Messenger(unread.source)}else{AlertSource::External(unread.source.adapter().notification_id.into())};
-        self.notice=Some(Alert{source,title:unread.source.name().into(),body:body.into(),page:usize::MAX,at:self.t,duration:4.5,bluetooth:None,meeting:None,unread:Some(unread)});
+        self.notice=Some(Alert{notice_id:0,source,title:unread.source.name().into(),body:body.into(),page:usize::MAX,at:self.t,duration:4.5,bluetooth:None,meeting:None,unread:Some(unread)});
         self.notification_bell_at=self.t;self.notification_bell_until=self.t+4.5;
     }
     pub(crate) fn tick_alerts(&mut self) {
+        self.notification_center.expire(self.t);
+        if self.notification_center.dnd {self.silence_notification_delivery();}
         self.pending_messengers.retain(|u|u.source.enabled(&self.settings) && (u.source.adapter().capture!=crate::messenger::Capture::SystemToast
             || self.notification_apps.items.iter().any(|(key,_,on)|key==u.source.adapter().notification_id && *on)));
         let allowed=|a:&Alert|match &a.source {
@@ -673,11 +716,7 @@ impl App {
         if self.fullscreen_hidden {
             self.pending.retain(|cmd|!matches!(cmd,Cmd::Notify(title,..)if HealthReminder::ALL.into_iter().any(|kind|title==kind.title())));
         }
-        if !self.settings.notification_preview {
-            for a in self.alerts.iter_mut().chain(self.notice.iter_mut()).chain(self.hud_notice.iter_mut()) {
-                if matches!(&a.source,AlertSource::External(_)){a.body=crate::tr!("收到新通知 · 内容已隐藏", "New notification · Preview hidden").into();}
-            }
-        }
+        self.redact_notification_previews();
         if self
             .notice
             .as_ref()
@@ -685,7 +724,7 @@ impl App {
         {
             self.notice = None;
         }
-        if self.notice.is_none() {
+        if !self.notification_center.dnd && self.notice.is_none() {
             if let Some(mut a) = self.alerts.pop_front() {
                 a.at = self.t;
                 self.notice = Some(a);
@@ -715,6 +754,15 @@ impl App {
                     _cmds.push(Cmd::Copy(code));
                 }
             }
+            return;
+        }
+        if self.notification_code_ready(a.notice_id) {
+            crate::paint::bell(&nc,22.0,22.0,theme::GRAY,0.0);
+            nc.centered_text(44.0,14.0,&nc.fit(a.display_title(),11.0,W::Semibold,148.0),11.0,W::Semibold,theme::WHITE,H::Left);
+            nc.centered_text(44.0,30.0,crate::tr!("收到验证码 · 点击复制", "Code received · Click to copy"),10.0,W::Regular,theme::GRAY,H::Left);
+            let copy_id=format!("notification-code-copy:{}",a.notice_id);
+            if notice_button(&nc,198.0,12.0,74.0,crate::tr!("复制验证码", "Copy code"),&copy_id) {self.copy_notification_code(a.notice_id,_cmds);}
+            if notice_button(&nc,280.0,12.0,41.0,crate::tr!("关闭", "Close"),"notification-code-dismiss") {self.notice=None;self.notification_bell_until=0.0;}
             return;
         }
         if let Some(source)=a.messenger(){
@@ -2390,6 +2438,47 @@ impl App {
                         });
                     }
                     SETTINGS_TAB_APPEARANCE=>{
+                        settings_label(ui,crate::tr!("灵动交互", "Island Interaction"));
+                        settings_card(ui,|ui|{
+                            use crate::island_interaction::OpenMode;
+                            ui.label(crate::tr!("展开方式", "Open mode"));
+                            let mut mode=self.interaction.config.mode;
+                            let modes:Vec<_>=OpenMode::ALL.iter().map(|mode|(*mode,mode.label())).collect();
+                            if settings_segmented(ui,&mut mode,&modes,64.0) {
+                                self.interaction.set_mode(mode,self.open);
+                                ctx.request_repaint_of(egui::ViewportId::ROOT);
+                            }
+                            settings_hint(ui,match mode {
+                                OpenMode::Hover=>crate::tr!("鼠标停留后展开，移开后收起。", "Pause the pointer over the island to open it; move away to close."),
+                                OpenMode::Click=>crate::tr!("点击岛旁的“展开”，鼠标路过时不展开。", "Click Open beside the island. Passing over it keeps it closed."),
+                                OpenMode::Always=>crate::tr!("持续显示面板；需要时可暂时暂停展开。", "Keep the panel visible. Pause opening whenever you need a break."),
+                            });
+                            ui.horizontal_wrapped(|ui|{
+                                ui.label(if self.interaction.paused {crate::tr!("当前已暂停", "Opening paused")}else{crate::tr!("按所选方式展开", "Using selected mode")});
+                                let paused=self.interaction.paused;
+                                if ui.button(if paused {crate::tr!("恢复展开", "Resume opening")}else{crate::tr!("暂停展开", "Pause opening")}).clicked() {
+                                    if paused {
+                                        self.hover_lock=false;
+                                        self.show_page(self.page());
+                                    } else {
+                                        self.collapse_for_capture();
+                                        self.interaction.pause();
+                                    }
+                                    ctx.request_repaint_of(egui::ViewportId::ROOT);
+                                }
+                            });
+                            settings_advanced(ui,"island-interaction-effects",|ui|{
+                                let before=(self.interaction.config.liquid_drag,self.interaction.config.press_feedback);
+                                setting_row(ui,crate::tr!("液态拖动", "Liquid drag"),crate::tr!("贴边拖动时显示液桥与断滴反馈", "Show a liquid bridge and droplets while dragging from an edge"),&mut self.interaction.config.liquid_drag);
+                                ui.separator();
+                                setting_row(ui,crate::tr!("表情按压反馈", "Press feedback"),crate::tr!("按下岛上表情时显示反馈", "Animate the island character when pressed"),&mut self.interaction.config.press_feedback);
+                                if before!=(self.interaction.config.liquid_drag,self.interaction.config.press_feedback) {
+                                    self.interaction.save();
+                                    ctx.request_repaint_of(egui::ViewportId::ROOT);
+                                }
+                            });
+                            if !self.interaction.message.is_empty(){settings_hint(ui,&self.interaction.message);}
+                        });
                         settings_label(ui,crate::tr!("岛体外观", "Island Appearance"));
                         settings_card(ui,|ui|{
                             use crate::model::{self as model,Skin};
@@ -2540,6 +2629,10 @@ impl App {
                     1=>{
                         let on=self.settings_feature_header(ui,crate::app::MUSIC_PAGE,crate::tr!("播放控制与同步歌词", "Playback controls and synced lyrics"),|_,_|{});
                         ui.add_enabled_ui(on,|ui|{
+                            settings_label(ui,crate::tr!("播放界面", "Playback appearance"));
+                            settings_card(ui,|ui|{
+                                setting_row(ui,crate::tr!("专辑封面取色", "Album cover colors"),crate::tr!("从系统封面提取柔和卡片底色；无封面时使用中性色，不改变主题与歌词样式", "Tint music cards from system artwork. Missing covers stay neutral; your theme and lyric styling are preserved."),&mut self.settings.music_cover_tint);
+                            });
                             settings_label(ui,crate::tr!("歌词", "Lyrics"));
                             settings_card(ui,|ui|{
                                 setting_row(ui,crate::tr!("岛上歌词", "Lyrics on the Island"),crate::tr!("播放时收起的岛显示当前句，其他常驻图标暂时隐藏；无同步歌词时显示封面和歌名", "Show the current lyric while collapsed, or show artwork and the track title when synced lyrics are unavailable."),&mut self.settings.island_lyrics);
@@ -2569,6 +2662,17 @@ impl App {
                                 if setting_number(ui,crate::tr!("时间偏移", "Timing Offset"),&mut advance,-5.0,5.0,crate::tr!(" 秒", " sec"),0.1){self.settings.lyric_delay_ms=(-advance*1000.0).round()as i32;}
                                 settings_hint(ui,crate::tr!("歌词和歌声对不上时调整：正数提前，负数延后；默认提前 0.35 秒。", "Use positive values to show lyrics sooner and negative values to delay them. Default: 0.35 seconds sooner."));
                             });
+                            settings_label(ui,crate::tr!("Windows 11 任务栏模式", "Windows 11 taskbar mode"));
+                            settings_card(ui,|ui|{
+                                setting_row(ui,crate::tr!("任务栏音乐", "Taskbar music"),crate::tr!("在岛所在屏幕的任务栏空白显示摘要，悬停播控、点击查看详情；保留原四边岛体", "Show music in free taskbar space on the island's display. Hover for controls or click for details; keep the existing island."),&mut self.settings.taskbar_music);
+                                if self.settings.taskbar_music {
+                                    settings_control_row_right(ui,crate::tr!("显示内容", "Content"),|ui|{
+                                        settings_segmented(ui,&mut self.settings.taskbar_lyrics,&[(true,crate::tr!("歌词优先", "Prefer lyrics")),(false,crate::tr!("音乐摘要", "Track summary"))],98.0);
+                                    });
+                                    settings_hint(ui,self.taskbar_status_hint());
+                                    settings_hint(ui,crate::tr!("空间不足、任务栏收起、锁屏或全屏隐藏时暂时收起；不改变系统任务栏布局。", "Hides when space is unavailable, the taskbar retracts, the screen locks or fullscreen hiding applies. System taskbar layout stays under Windows control."));
+                                }
+                            });
                         });
                     }
                     4=>{
@@ -2593,6 +2697,13 @@ impl App {
                         };
                         settings_label(ui,crate::tr!("提醒", "Alerts"));
                         settings_card(ui,|ui|{
+                            settings_control_row_right(ui,crate::tr!("通知记录", "Records"),|ui|{
+                                if ui.button(crate::tr!("查看通知", "Open notifications")).clicked() && self.open_notification_center(){self.settings_open=false;}
+                            });
+                            let mut dnd=self.notification_dnd();
+                            setting_row(ui,crate::tr!("岛内勿扰", "Island Quiet Mode"),crate::tr!("暂停弹窗与提示音，通知仍进入中心；不改 Windows 勿扰", "Pause island popups and sounds; keep notifications here. Windows settings stay unchanged."),&mut dnd);
+                            if dnd!=self.notification_dnd(){self.set_notification_dnd(dnd);ctx.request_repaint_of(egui::ViewportId::ROOT);}
+                            ui.separator();
                             setting_row(ui,crate::tr!("提醒总开关", "Enable Alerts"),crate::tr!("关闭后待办、日程及聊天软件提醒都不显示", "Show alerts for tasks, calendar, and chat apps"),&mut self.settings.notifications);
                             // 提醒方式由系统通知和提示音两个设置共同决定。
                             ui.separator();
@@ -2669,21 +2780,39 @@ impl App {
                                         } else if ui.button(crate::tr!("连接…", "Connect…")).clicked(){open_connect=true;}
                                     });
                                 });
-                                sub(ui,crate::tr!("显示通知正文", "Show Notification Text"),crate::tr!("适用于 QQ、Windows 通知和本机接入；屏幕共享时建议关闭", "Applies to QQ, Windows notifications, and local integrations. Turn off when sharing your screen."),&mut self.settings.notification_preview);
-                                // 收到过通知的应用可能有几十个：默认收起，展开后用可点选的标签排成几行，不再一应用一行。
+                                let preview_before=self.settings.notification_preview;
+                                sub(ui,crate::tr!("显示通知正文", "Show Notification Text"),crate::tr!("总开关关闭时所有应用都隐藏正文；开启后可为敏感应用单独隐藏", "When off, all app previews stay hidden. When on, hide previews for individual apps below."),&mut self.settings.notification_preview);
+                                if preview_before!=self.settings.notification_preview{self.redact_notification_previews();}
+                                // 接收和正文隐私分别控制，展开后每个应用都有明确的两个操作。
                                 let before_apps=self.notification_apps.items.clone();
                                 let total=self.notification_apps.items.len();
                                 if total>0 {
                                     let on_count=self.notification_apps.items.iter().filter(|(_,_,enabled)|*enabled).count();
                                     ui.horizontal(|ui|{ui.add_space(22.0);ui.vertical(|ui|{
-                                        egui::CollapsingHeader::new(egui::RichText::new(crate::tr!("按应用接收（已开 {on_count} / 共 {total}）", "Apps ({on_count} of {total} enabled)";)).size(12.5)).id_salt("settings-notification-apps").default_open(false).show(ui,|ui|{
-                                            ui.horizontal_wrapped(|ui|{
-                                                ui.spacing_mut().item_spacing=egui::vec2(6.0,6.0);
-                                                for (_,name,enabled) in &mut self.notification_apps.items {
-                                                    if settings_toggle_chip(ui,name,*enabled).clicked(){*enabled=!*enabled;}
-                                                }
-                                            });
-                                            settings_hint(ui,crate::tr!("点选切换；绿色为接收，灰框为不接收。应用会在收到通知后出现在这里。", "Click an app to toggle its notifications. Green means enabled. Apps appear here after sending a notification."));
+                                        egui::CollapsingHeader::new(egui::RichText::new(crate::tr!("应用接收与隐私（已开 {on_count} / 共 {total}）", "App Reception & Privacy ({on_count} of {total} enabled)";)).size(12.5)).id_salt("settings-notification-apps").default_open(false).show(ui,|ui|{
+                                            settings_hint(ui,crate::tr!("接收开关与正文隐私互不影响。应用会在收到通知后出现在这里。", "Reception and preview privacy are independent. Apps appear here after sending a notification."));
+                                            if !self.settings.notification_preview{
+                                                settings_hint(ui,crate::tr!("正文总开关已关闭，当前所有应用都隐藏正文。", "All app previews are currently hidden by the global setting."));
+                                            }
+                                            for (id,name,was_enabled) in before_apps.iter() {
+                                                ui.push_id(("notification-app",id),|ui|{
+                                                    ui.horizontal(|ui|{
+                                                        let name_width=(ui.available_width()-178.0).max(45.0);
+                                                        ui.add_sized([name_width,26.0],egui::Label::new(egui::RichText::new(name).size(12.0)).truncate()).on_hover_text(name);
+                                                        let mut enabled=*was_enabled;
+                                                        if settings_toggle_chip(ui,if enabled{crate::tr!("接收", "Receive")}else{crate::tr!("不接收", "Off")},enabled).clicked(){
+                                                            enabled=!enabled;
+                                                            if let Some(item)=self.notification_apps.items.iter_mut().find(|item|item.0==*id){item.2=enabled;}
+                                                        }
+                                                        let hide=self.notification_apps.hide_preview(id);
+                                                        let privacy=if hide{crate::tr!("隐藏正文", "Hide Preview")}else{crate::tr!("跟随全局", "Use Global")};
+                                                        if settings_toggle_chip(ui,privacy,hide).on_hover_text(crate::tr!("仅切换此应用的正文隐私，不改变是否接收通知。隐藏后，已有正文也会清除。", "Only changes this app's preview privacy, never reception. Hiding also clears existing preview text.")).clicked(){
+                                                            self.set_notification_app_hide_preview(id,!hide);
+                                                            ctx.request_repaint_of(egui::ViewportId::ROOT);
+                                                        }
+                                                    });
+                                                });
+                                            }
                                         });
                                     });});
                                 }

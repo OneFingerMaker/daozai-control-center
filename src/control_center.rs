@@ -539,6 +539,7 @@ impl App {
             View::Extras => crate::tr!("更多功能", "More tools"),
             View::Interaction => crate::tr!("灵动交互", "Interaction"),
             View::Market => crate::tr!("自选行情", "Market watch"),
+            View::Notifications => crate::tr!("通知中心", "Alerts"),
             View::Home => crate::tr!("系统控制", "System controls"),
             View::Displays => crate::tr!("屏幕亮度", "Display brightness"),
             View::Wifi => "Wi-Fi",
@@ -565,14 +566,16 @@ impl App {
         let back = c
             .hit(9.0, 6.0, 26.0, 25.0, "control-center-back")
             .on_hover_text(
-                if view == View::Images && self.image_tools.return_view == View::Home {
+                if view == View::Notifications && self.notification_center.selected.is_some() {
+                    crate::tr!("返回列表", "Back to list")
+                } else if view == View::Images && self.image_tools.return_view == View::Home {
                     crate::tr!("返回系统控制", "Back to system controls")
                 } else if view == View::Extras && self.workbench_return
                     || view == View::Images
                     || view == View::Home && self.workbench_return
                 {
                     crate::tr!("返回工作台", "Back to Workbench")
-                } else if matches!(view, View::Market | View::Interaction) {
+                } else if matches!(view, View::Market | View::Interaction | View::Notifications) {
                     crate::tr!("返回更多功能", "Back to more tools")
                 } else if view == View::Home || view == View::Workbench {
                     crate::tr!("返回原页面", "Back to previous page")
@@ -584,13 +587,16 @@ impl App {
             );
         paint::chevron(c, 21.0, 18.0, -1.0, 0.0, 0.0);
         if c.live && back.clicked() {
+            if view == View::Notifications && self.notification_center.selected.take().is_some() {
+                return;
+            }
             if view == View::Workbench || (view == View::Home && !self.workbench_return) {
                 self.leave_control_center();
                 return;
             }
             self.controls.show(if view == View::Images {
                 self.image_tools.return_view
-            } else if matches!(view, View::Market | View::Interaction) {
+            } else if matches!(view, View::Market | View::Interaction | View::Notifications) {
                 View::Extras
             } else if self.workbench_return && matches!(view, View::Home | View::Extras) {
                 View::Workbench
@@ -621,6 +627,7 @@ impl App {
                 View::Extras => self.draw_island_extras(c),
                 View::Interaction => self.draw_island_interaction(c),
                 View::Market => self.draw_market_watch(c, cmds),
+                View::Notifications => self.draw_notification_center(c, cmds),
                 View::Displays => self.control_displays(c, cmds),
                 View::Wifi => self.control_wifi(c, cmds),
                 View::Memory => self.control_memory(c, cmds),

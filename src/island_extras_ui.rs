@@ -32,19 +32,20 @@ impl App {
                 "extras-market",
                 Some(View::Market),
             ),
+            (
+                3,
+                crate::tr!("通知中心", "Notification center"),
+                crate::tr!("通知记录、来源筛选、验证码复制与岛内勿扰", "Records, source filters, code copy and quiet mode"),
+                "extras-notifications",
+                Some(View::Notifications),
+            ),
         ] {
             let y = 52. + index as f32 * 57.;
             let response = c
                 .hit(43., y, 333., 49., id)
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
-            c.fill(
-                43.,
-                y,
-                333.,
-                49.,
-                10.,
-                Color32::from_white_alpha(if response.hovered() { 31 } else { 18 }),
-            );
+            crate::paint::card_surface_interactive(c,
+                egui::Rect::from_min_size(egui::pos2(43.,y),egui::vec2(333.,49.)),10.,None,&response);
             c.text(56., y + 20., title, 13., W::Semibold, theme::WHITE, H::Left);
             c.text(56., y + 38., &c.fit(caption, 10., W::Regular, 281.), 10., W::Regular, theme::GRAY, H::Left);
             crate::paint::chevron(
@@ -56,7 +57,9 @@ impl App {
                 0.,
             );
             if c.live && response.clicked() {
-                if let Some(view) = view {
+                if view == Some(View::Notifications) {
+                    self.open_notification_center();
+                } else if let Some(view) = view {
                     self.controls.show(view);
                 } else {
                     self.show_page(SHELF_PAGE);
@@ -66,7 +69,7 @@ impl App {
         }
         c.text(
             43.,
-            247.,
+            304.,
             &c.fit(crate::tr!("原有播放、天气、通知与系统控制继续使用原入口", "Music, weather, alerts and system controls keep their entries."), 10., W::Regular, 333.),
             10.,
             W::Regular,

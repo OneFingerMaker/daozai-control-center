@@ -58,7 +58,7 @@ fn clock() -> &'static Regex {
 }
 
 /// 全角转半角、去零宽字符、全角空格归一。
-fn normalize(s: &str) -> String {
+pub(crate) fn normalize(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
