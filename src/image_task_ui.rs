@@ -2378,8 +2378,10 @@ mod tests {
                 );
             }
         };
-        let first = directory.join("first/same.png");
-        let second = directory.join("second/same.png");
+        // Match the fixture's native separators: Path equality accepts mixed Windows
+        // separators, while the full-details text must contain the exact output path.
+        let first = directory.join("first").join("same.png");
+        let second = directory.join("second").join("same.png");
         for outcome in [Ok(()), Err("injected clipboard failure".to_owned())] {
             app.image_tools.select_result(0);
             frame(&mut app, vec![]);

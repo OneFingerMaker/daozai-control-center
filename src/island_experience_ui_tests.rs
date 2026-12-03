@@ -316,6 +316,9 @@ fn click_and_always_modes_escape_pause_and_restore_on_every_dock() {
 #[test]
 fn liquid_drag_visible_body_keeps_native_hit_and_painted_region() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // The native Windows preference may disable liquid feedback while leaving
+    // positioning available. Check the rendered body in either preference.
+    let animations = crate::bar_layout::animations_enabled();
     let bounds = crate::display_layout::Bounds {
         left: 0,
         top: 0,
@@ -330,8 +333,10 @@ fn liquid_drag_visible_body_keeps_native_hit_and_painted_region() {
         for _ in 0..20 {
             super::island_drag_frame(&mut h, bounds, 1.0, Some(start), None);
         }
-        assert!(h.app.dragging_position());
-        if dock == Dock::Top {
+        assert!(h.app.dragging_position(), "{dock:?}: animations={animations}");
+        assert!(h.app.interaction.config.liquid_drag,
+            "{dock:?}: liquid drag must remain enabled; animations={animations}");
+        if dock == Dock::Top && animations {
             let near = start + crate::island_interaction::inward(dock) * 50.0;
             for _ in 0..40 {
                 super::island_drag_frame(&mut h, bounds, 1.0, Some(near), None);
@@ -358,7 +363,27 @@ fn liquid_drag_visible_body_keeps_native_hit_and_painted_region() {
             super::island_drag_frame(&mut h, bounds, 1.0, Some(pulled), None);
         }
         assert_eq!(h.app.settings.dock, dock);
-        assert!(h.app.interaction.gap() > 20.0);
+        if animations {
+            assert!(
+                h.app.interaction.gap() > 20.0,
+                "{dock:?}: animations={animations}, liquid_drag={}, gap={}",
+                h.app.interaction.config.liquid_drag,
+                h.app.interaction.gap(),
+            );
+        } else {
+            assert_eq!(h.app.interaction.gap(), 0.0, "{dock:?}: animations={animations}");
+            assert!(
+                !h.shapes.iter().any(|shape| match &shape.shape {
+                    // The bridge is an opaque mesh; the static classic body
+                    // includes transparent vertices around its feathered edge.
+                    egui::Shape::Mesh(mesh) => !mesh.vertices.is_empty()
+                        && mesh.vertices.iter().all(|vertex| vertex.color == Color32::BLACK),
+                    egui::Shape::Circle(circle) => circle.fill == Color32::BLACK,
+                    _ => false,
+                }),
+                "{dock:?}: disabled animations must not paint a liquid bridge or drop",
+            );
+        }
         let body = h
             .shapes
             .iter()
@@ -370,25 +395,37 @@ fn liquid_drag_visible_body_keeps_native_hit_and_painted_region() {
                 {
                     Some(rect.rect)
                 }
+                egui::Shape::Path(path) if !animations && path.fill == Color32::BLACK => {
+                    Some(Rect::from_points(&path.points))
+                }
+                egui::Shape::Mesh(mesh) if !animations => {
+                    let mut bounds = Rect::NOTHING;
+                    for vertex in &mesh.vertices {
+                        if vertex.color == Color32::BLACK {
+                            bounds.extend_with(vertex.pos);
+                        }
+                    }
+                    (bounds.width() > 24.0 && bounds.height() > 12.0).then_some(bounds)
+                }
                 _ => None,
             })
             .max_by(|a, b| a.area().total_cmp(&b.area()))
-            .expect("the actual lifted classic body must be painted");
+            .unwrap_or_else(|| panic!("{dock:?}: the actual classic body must be painted; animations={animations}"));
         assert!(
             h.hit.contains(body.center()),
-            "{dock:?}: lifted body {body:?} escaped native input {:?}",
+            "{dock:?}: body {body:?} escaped native input {:?}; animations={animations}",
             h.hit
         );
         assert!(
             h.region.contains_rect(body),
-            "{dock:?}: native region clipped the liquid body"
+            "{dock:?}: native region clipped body {body:?}; animations={animations}"
         );
         if matches!(dock, Dock::Top | Dock::Bottom) {
             let edge = if dock == Dock::Top { body.center_top() } else { body.center_bottom() };
             let point = edge + crate::island_interaction::inward(dock) * 3.0;
-            assert!(h.hit.contains(point), "{dock:?}: the lifted edge must keep native input: {body:?}, {:?}", h.hit);
+            assert!(h.hit.contains(point), "{dock:?}: the body edge must keep native input: {body:?}, {:?}; animations={animations}", h.hit);
         }
-        if dock == Dock::Top {
+        if dock == Dock::Top && animations {
             super::image_task_ui_tests::optional_preview(&h, "island-liquid-drag", None);
         }
         super::island_drag_frame(&mut h, bounds, 1.0, Some(pulled), Some(false));

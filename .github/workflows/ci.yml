@@ -44,6 +44,7 @@ jobs:
           key: windows-rust-${{ hashFiles('Cargo.lock', 'vendor/**/Cargo.toml') }}-${{ github.sha }}
           restore-keys: |
             windows-rust-${{ hashFiles('Cargo.lock', 'vendor/**/Cargo.toml') }}-
+            windows-rust-
       - name: 验证 HTTP 代理请求格式
         run: cargo +stable test --locked --manifest-path vendor/ureq/Cargo.toml --lib --no-default-features --features tls,gzip --target x86_64-pc-windows-msvc unit::tests
       - name: 测试
