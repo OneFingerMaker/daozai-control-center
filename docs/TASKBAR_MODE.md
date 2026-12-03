@@ -1,6 +1,6 @@
 # Windows 11 任务栏音乐模式
 
-这是 DotIsle 渐进优化的第四阶段源码，位于 `feat/dotisle-experience` 和 `test/acceptance`，尚未合入 `main`，未包含在 v0.6.74（#8.1）安装包中。本轮不构建或发布安装包。
+本页对应功能已合入 `main`，纳入本次获准构建的 `v0.6.75` 测试版；实际下载资产与 Windows 构建结果以[发布页](https://github.com/OneFingerMaker/daozai-control-center/releases)为准。
 
 ## 使用
 
@@ -33,6 +33,16 @@
 
 ## 验证与参考
 
-本地验证覆盖配置升级、歌词与摘要、四边详情、操作来源绑定、隐藏与截图偏好、空白区间合并、负坐标及多种 DPI；同时检查 Windows 全功能测试代码。这里没有将 Mac 上的检查表述为已运行 Windows 原生窗口。最终检查结果见[发布说明](RELEASE_NOTES.md)，后续获准出包后再验证真实任务栏。
+阶段开发时的本地验证覆盖配置升级、歌词与摘要、四边详情、操作来源绑定、隐藏与截图偏好、空白区间合并、负坐标及多种 DPI；同时检查 Windows 全功能测试代码。这些记录不代表已运行 Windows 原生窗口。本次 Windows 构建与安装结果见[发布说明](RELEASE_NOTES.md)；真实 UIA 任务栏树及原生交互仍待用户设备验收。
+
+## 本次用户验证
+
+安装对应测试包后，可按以下项目验证；这些项目尚未以本地回归结果代替真机结论。
+
+- 模式默认关闭，升级后原四边停靠与位置不变；手动开启后，只在空白足够时出现，不遮挡开始、搜索、应用图标和通知区，空间不足时收起。
+- 开关系统任务栏自动隐藏，切换全屏、锁屏并恢复，确认入口跟随实际任务栏状态；在混合 DPI、多屏切换或热插拔后，检查是否重新定位且没有越界。
+- 悬停及上一首、播放／暂停、下一首不抢走当前应用焦点；点击摘要或「详情」才打开原音乐页，切换播放器后仍控制正确来源。
+- 关闭模式后，任务栏入口消失；原音乐、歌词、独立音量及四边岛继续使用。开启截图排除后，用常用截图或录屏工具核对保护效果。
+- 回归原系统控制、通知及验证码、图片处理与后台任务，确认这些功能及其已有配置仍可使用。
 
 交互参考用户指定的 [DotIsle 5.2 演示](https://www.bilibili.com/video/BV1Ph1AzUEbi/)与[官方项目](https://github.com/Heiamer/DotIsle)，未复制其代码或资源。系统接口依据 [Microsoft 任务栏说明](https://learn.microsoft.com/en-us/windows/win32/shell/taskbar)、[SHAppBarMessage 边界](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shappbarmessage)和 [DPI 变化通知](https://learn.microsoft.com/en-us/windows/win32/hidpi/wm-dpichanged)；系统接口并不直接提供图标间的空白槽位。
