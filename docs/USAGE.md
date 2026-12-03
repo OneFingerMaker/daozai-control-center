@@ -1,6 +1,6 @@
 # 使用指南
 
-本页对应功能已包含于 [Windows 测试版 v0.6.75（#9.1）](https://github.com/OneFingerMaker/daozai-control-center/releases/tag/windows-test-9-1)。Windows 自动检查与包校验已通过；任务栏 UIA、自动隐藏、多屏 DPI、焦点及跨应用交互仍需用户设备验收。
+本页对应 **v1.0.0 正式版** 的功能范围。发布构建与实际校验结果见[发布说明](RELEASE_NOTES.md)；任务栏 UIA、自动隐藏、多屏 DPI、焦点及跨应用交互仍需用户设备验收。
 
 本项目基于上游 v0.6.73。工作台、图片编辑与后台任务、液态交互、图片剪贴板、自选行情、系统内存优化、帧率设置、页面排序与磨砂配色自 v0.6.74 起提供；本次增加功能总览、应用通知隐私、通知中心、音乐卡片与可选任务栏模式。下载前查看[本分支发布说明](RELEASE_NOTES.md)核对批次及验证边界；其余后续设想单独列在[功能建议](PRODUCT_DIRECTIONS.md)。
 
@@ -245,7 +245,7 @@ v0.6.74 测试版移除了番茄专注、健康提醒和作者支持入口。旧
 
 ## 更新、卸载与数据目录
 
-**控制中心测试版从[本仓库 Releases](https://github.com/OneFingerMaker/daozai-control-center/releases)下载。** 启动时不会自动检查上游正式版；原有手动检查更新入口仍指向上游，不能用它获取本分支测试更新。查看[本分支发布说明](RELEASE_NOTES.md)确认批次与功能。
+**v1.0.0 起仅从[本仓库正式发布渠道](https://github.com/OneFingerMaker/daozai-control-center/releases/latest)检查更新**，发现新版后由你确认下载安装；校验大小和 SHA-256，失败时可打开本仓库发布页。测试版关闭启动自动检查，更新需手动下载。旧 v0.6.75 及更早测试版的检查更新仍指向上游，请直接下载本仓库安装包升级。查看[发布说明](RELEASE_NOTES.md)确认版本与功能。
 
 双击新版 `Daozai-Setup-v版本号-x64.exe`，可通过路径输入框或「浏览…」选择安装文件夹，勾选「创建桌面快捷方式」和「开机自启」，再点击「一键安装」。首次安装默认创建桌面快捷方式、不开机自启；升级默认保留现有选择。安装位置默认为 `%LOCALAPPDATA%\Programs\Daozai`，可改为其他有写入权限的文件夹，用户数据仍保存在 `%APPDATA%\Daozai`。
 
