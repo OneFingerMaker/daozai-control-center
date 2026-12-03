@@ -2,13 +2,22 @@
 
 这里记录本仓库的 Windows 测试版。[功能与使用说明](USAGE.md)解释操作方式；[上游更新记录](../CHANGELOG.md)保留岛仔原版历史。
 
-目前最新已发布包为 [Windows 测试版 #4.1](https://github.com/OneFingerMaker/daozai-control-center/releases/tag/windows-test-4-1)。源码中的“未发布”功能需要后续确认出包后才能下载安装体验。安装包内仍显示基线版本 `v0.6.73`，请结合 Release 标签和 `BUILD-INFO.txt` 区分测试批次。
+目前最新已发布包为 [Windows 测试版 v0.6.74（#8.1）](https://github.com/OneFingerMaker/daozai-control-center/releases/tag/windows-test-8-1)。安装包内显示版本 `v0.6.74`；请结合 Release 标签和 `BUILD-INFO.txt` 核对测试批次。完整更新与实际验证记录见下方对应历史条目。
 
-## v0.6.74：本次已确认出包，构建中
+## 下一测试版：暂无新增改动
 
-以下功能已验收并合入 `main`，用户已确认本次 `v0.6.74` Windows 测试版出包。使用 `main` 手动触发并设置 `confirm_build=true`，完成后重新停用工作流；构建通过前不提供新包下载。
+当前暂无待发布新增改动。后续每次出包仍须获得用户对该次构建发布的明确确认；从 `main` 手动运行并设置 `confirm_build=true`，执行结束后重新停用工作流。
 
 <!-- release-notes:start -->
+下一测试版暂未有新增改动。
+<!-- release-notes:end -->
+
+## Windows 测试版 v0.6.74（#8.1） — 2026-12-03
+
+[下载安装](https://github.com/OneFingerMaker/daozai-control-center/releases/tag/windows-test-8-1) · [源码 80ff729](https://github.com/OneFingerMaker/daozai-control-center/commit/80ff7295f7861e9e05d8f624f38a1e038c390dda) · [构建与验证记录](https://github.com/OneFingerMaker/daozai-control-center/actions/runs/47036612713)
+
+安装包与程序版本为 `v0.6.74`，Release 标签为 `windows-test-8-1`。源码为 `80ff7295f7861e9e05d8f624f38a1e038c390dda`；随包提供 `BUILD-INFO.txt`、`SHA256SUMS.txt` 与本次更新说明。
+
 ### 本次更新
 
 - **剪贴板操作与图片内存预算**：新记录到来时，文字行的固定和删除操作不会转移到另一条记录；图片解码前按实际缓冲大小校验预算，包含高位深 PNG。
@@ -43,9 +52,14 @@
 图片输入限制为 64 MiB、24,000,000 像素，原始像素预算 256 MiB；不保证输出一定变小。取消需要等待当前阶段响应。结果使用临时文件校验后保存，不覆盖已有文件；输出目录需支持硬链接。复制和拖出只交付结果，由目标应用决定如何接收，不会自动发送。工作台、四页签图片流程及结果拖出仍需 Windows 真机验收。
 
 所选帧率是调度上限，实际流畅度取决于屏幕刷新率、电脑负载和显卡驱动。兼容模式 60 帧及普通模式 120 帧仍需 Windows 真机确认。
-<!-- release-notes:end -->
 
-验证状态：本轮先以 6 项失败回归复现问题，修复后相关检查通过；最终完整本地库测试 1436 项通过、0 项失败、84 项按需测试未运行。Windows 全功能测试代码兼容检查、无 SDK 库检查及英文界面绘制复核通过，独立代码审查未发现未解决的重要问题。依赖 Windows 集市、链接动作和凭据管理器的旧用例按实际平台执行，本次核对其 Windows 测试代码兼容性。上述检查不替代 Windows 真机的透明效果、系统采样和原生剪贴板验收；本轮未重复请求外部行情服务，未构建或发布安装包。
+### 验证记录
+
+发布前本地验证记录：本轮先以 6 项失败回归复现问题，修复后相关检查通过；最终完整本地库测试 1436 项通过、0 项失败、84 项按需测试未运行。Windows 全功能测试代码兼容检查、无 SDK 库检查及英文界面绘制复核通过，独立代码审查未发现未解决的重要问题。依赖 Windows 集市、链接动作和凭据管理器的旧用例按实际平台执行，本次核对其 Windows 测试代码兼容性。上述检查不替代 Windows 真机的透明效果、系统采样和原生剪贴板验收。发布前本地核对未重复请求外部行情服务；本次 Windows 构建与发布结果另列如下。
+
+本次 Windows 发布验证：Windows MSVC 全目标测试通过（库测试 2012 项通过、0 项失败、152 项按需测试未运行）；HTTP 代理格式检查、发布构建、诊断归档、实际安装包和免安装包、安装升级卸载验证均通过。下载后的安装器及 ZIP 校验值与 SHA256SUMS.txt 和 Release 资产摘要一致，BUILD-INFO.txt 源码标识与本次 main 构建匹配。
+
+Windows 自动检查与安装验证不替代用户设备上的透明效果、硬件采样、显示器亮度、Wi-Fi、桌面 UAC、原生拖放及剪贴板跨应用验收。未以自动测试推定这些真机场景已通过。
 
 ## Windows 测试版 #4.1 — 2026-12-02
 

@@ -1,8 +1,10 @@
 # 更新记录
 
-本文件保留上游岛仔的更新历史。控制中心二次开发的已发布测试版与未发布改动见[本分支发布说明](docs/RELEASE_NOTES.md)，使用方法见[功能与使用说明](docs/USAGE.md)。
+本文件记录控制中心分支版本，并保留上游岛仔的更新历史。控制中心二次开发的已发布测试版与未发布改动见[本分支发布说明](docs/RELEASE_NOTES.md)，使用方法见[功能与使用说明](docs/USAGE.md)。
 
-## v0.6.74 — 2026-12-03（Windows 测试版，构建中）
+## v0.6.74 — 2026-12-03（Windows 测试版 #8.1）
+
+[下载安装](https://github.com/OneFingerMaker/daozai-control-center/releases/tag/windows-test-8-1) · [源码 80ff729](https://github.com/OneFingerMaker/daozai-control-center/commit/80ff7295f7861e9e05d8f624f38a1e038c390dda) · [构建与验证记录](https://github.com/OneFingerMaker/daozai-control-center/actions/runs/47036612713)
 
 - 发布已验收的工作台、图片处理与后台任务、液态交互、图片剪贴板和自选行情。
 - 提供 30 / 60 / 120 帧设置、自定义磨砂配色及系统内存优化。
