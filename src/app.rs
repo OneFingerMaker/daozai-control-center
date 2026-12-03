@@ -29,6 +29,8 @@ const NAV_ARROW_HIT_RADIUS: f32 = 13.0;
 #[cfg(feature="sdk-js")]
 pub(crate) const STATUS_BODY_MARGIN: f32 = NAV_ARROW_X + NAV_ARROW_HIT_RADIUS + 4.0;
 const PAGE_SHORTCUT_ROW_H: f32 = 24.0;
+const PAGE_SWITCHER_HEIGHT: f32 = 220.0;
+const PAGE_SWITCHER_CAPACITY: usize = 9;
 pub const MUSIC_PAGE: usize = 0;
 pub const FOCUS_PAGE: usize = 1;
 pub const WATER_PAGE: usize = 2;
@@ -898,6 +900,8 @@ pub struct App {
 
     // 切页
     pub(crate) page: usize,
+    pub(crate) page_switcher_open: bool,
+    page_switcher_first: usize,
     pub(crate) control_center_open: bool,
     pub(crate) workbench_return: bool,
     pub(crate) controls: crate::system_controls::State,
@@ -1175,6 +1179,8 @@ impl App {
             grip_hover_since: None,
             interaction: Default::default(),
             page: initial_page,
+            page_switcher_open: false,
+            page_switcher_first: 0,
             control_center_open: initial_page == CONTROL_CENTER_PAGE,
             workbench_return: initial_page == CONTROL_CENTER_PAGE,
             controls,
@@ -2246,12 +2252,13 @@ impl App {
     pub fn foreground_changed(&mut self,ctx:&egui::Context) {
         if ctx.viewport(|viewport|viewport.ime_owns_keys) {return;}
         self.hover_lock=!self.hold_open;
-        if self.adding && self.buf.trim().is_empty(){self.cancel_edit();}
+        if !self.page_switcher_open && self.adding && self.buf.trim().is_empty(){self.cancel_edit();}
     }
 
     /// 带过渡地切到某页。`dir` > 0 表示内容从右侧进入。
     pub(crate) fn go(&mut self, page: usize, dir: f32) {
         if !self.module_on(page) { return; }
+        self.page_switcher_open = false;
         let entering = page == CONTROL_CENTER_PAGE && !self.control_center_open;
         self.control_center_open = page == CONTROL_CENTER_PAGE;
         self.controls.clear_input();
@@ -2285,6 +2292,7 @@ impl App {
     }
 
     pub fn collapse_for_capture(&mut self) {
+        self.page_switcher_open = false;
         self.open = false;
         self.hold_open = false;
         self.hover_lock = true;
@@ -2346,7 +2354,7 @@ impl App {
         if self.notice.as_ref().is_some_and(|a| matches!(a.source, crate::extras::AlertSource::Plugin { .. })) {
             return false;
         }
-        self.island_lyrics_active()&&!self.open&&!self.notice.as_ref().is_some_and(|a|a.meeting.is_some()||self.settings.notification_preview&&matches!(a.source,crate::extras::AlertSource::External(_)))
+        self.island_lyrics_active()&&!self.open&&!self.notice.as_ref().is_some_and(|a|a.meeting.is_some()||matches!(&a.source,crate::extras::AlertSource::External(id) if self.notification_preview_allowed(id)))
     }
 
     /// 换句、分段和展开高亮共用时间调整；正数延后，负数提前。
@@ -2534,7 +2542,8 @@ impl App {
     pub(crate) fn expanded_height(&self)->f32 {
         #[cfg(windows)]
         if self.plugin_notice_detail_open() { return crate::plugin_notice_ui::DETAIL_HEIGHT; }
-        self.page_content_height() + if self.page_shortcuts_enabled() { PAGE_SHORTCUT_ROW_H } else { 0.0 }
+        let height = self.page_content_height() + if self.page_shortcuts_enabled() { PAGE_SHORTCUT_ROW_H } else { 0.0 };
+        if self.page_switcher_open { height.max(PAGE_SWITCHER_HEIGHT) } else { height }
     }
 
     #[cfg(feature="sdk-js")]
@@ -2601,6 +2610,10 @@ impl App {
         self.last_t = Some(env.t);
         self.t = env.t;
         self.fullscreen_hidden=env.fullscreen_hidden;
+        if !self.open || env.fullscreen_hidden || env.screen_locked {
+            self.page_switcher_open = false;
+        }
+        let page_switcher_was_open=self.page_switcher_open;
         self.quota_tick();
         self.weather_tick();
         self.current_hour=env.hour();
@@ -2766,6 +2779,10 @@ impl App {
                 i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect::<Vec<_>>(),
             )
         });
+        let (hovering_files,dropped)=if self.page_switcher_open {
+            ctx.input_mut(|input|input.raw.dropped_files.clear());
+            (false,Vec::new())
+        } else {(hovering_files,dropped)};
         #[cfg(all(windows, feature="sdk-js"))]
         let (plugin_drop_hovered, dropped) = {
             self.plugin_file_drop.poll(&self.plugins);
@@ -2848,6 +2865,11 @@ impl App {
         if self.music_volume_open && ctx.input_mut(|i|i.consume_key(egui::Modifiers::NONE,egui::Key::Escape)) {
             self.music_volume_open=false;
         }
+        if self.page_switcher_open && !ctx.viewport(|viewport|viewport.ime_owns_keys)
+            && ctx.input_mut(|i|i.consume_key(egui::Modifiers::NONE,egui::Key::Escape))
+        {
+            self.page_switcher_open=false;
+        }
         #[cfg(feature="sdk-js")]
         if self.plugin_form_focused && !ctx.viewport(|viewport|viewport.ime_owns_keys)
             && ctx.input_mut(|i|i.consume_key(egui::Modifiers::NONE,egui::Key::Escape))
@@ -2859,12 +2881,12 @@ impl App {
         }
         #[cfg(feature="sdk-js")]
         self.handle_plugin_keyboard(&ctx, env, plugin_notice_detail);
-        if self.control_center_open && self.controls.view == crate::system_controls::View::Images {
+        if !self.page_switcher_open && self.control_center_open && self.controls.view == crate::system_controls::View::Images {
             if !self.image_tools.handle_discard_escape(&ctx) {
                 self.image_tools.handle_detail_escape(&ctx);
             }
         }
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.is_editing() {
+        if !self.page_switcher_open && ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.is_editing() {
             if self.calendar.draft.as_mut().is_none_or(|draft|draft.picker.take().is_none()) {
                 self.cancel_edit();
             }
@@ -2873,7 +2895,7 @@ impl App {
         let island_prompt_pending = self.plugins.island_prompt_pending();
         #[cfg(not(feature="sdk-js"))]
         let island_prompt_pending = false;
-        if !island_prompt_pending && !plugin_notice_detail && (!self.is_editing() || self.todo_choosing) && page_hover && self.open && self.reveal > 0.95 {
+        if !self.page_switcher_open && !island_prompt_pending && !plugin_notice_detail && (!self.is_editing() || self.todo_choosing) && page_hover && self.open && self.reveal > 0.95 {
             let (scroll, left, right, esc) = ctx.input(|i| (i.raw_scroll_delta.y, i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight), i.key_pressed(egui::Key::Escape)));
             if esc { self.hover_lock = true;
                 if self.interaction.config.mode!=crate::island_interaction::OpenMode::Hover {
@@ -2964,6 +2986,7 @@ impl App {
         };
         let was_open = self.open;
         self.morph(want, inside, env.t, dt);
+        if !self.open { self.page_switcher_open=false; }
         // 长条收窄后仍认原来的悬停位置，实际点击和滚轮继续按展开面板命中。
         if can_keep_hover && !was_open && self.open && hover_wants_open && !self.drag_hot {
             self.hover_open_area = Some(hit.translate(-win.center().to_vec2()));
@@ -3203,12 +3226,15 @@ impl App {
             } else {origin};
             self.toast_layer(&Card::new(ui,toast_origin,win),if bottom {-36.0}else{h+8.0})
         }else{None};
-        if !plugin_notice_detail && (self.adding||self.editing.is_some()) && reveal > 0.9 && self.page == 4 && self.page_e() > 0.25 {
+        // 暂停岛内编辑器，连同入口按下和返回当帧一起隔离，空草稿不会因外部点击被取消。
+        let page_inputs_blocked=page_switcher_was_open || self.page_switcher_open
+            || ctx.read_response(egui::Id::new(("card",true,"page-switcher"))).is_some_and(|response|response.is_pointer_button_down_on());
+        if !page_inputs_blocked && !plugin_notice_detail && (self.adding||self.editing.is_some()) && reveal > 0.9 && self.page == 4 && self.page_e() > 0.25 {
             self.input_field(ui, origin, &mut cmds);
         }
 
-        if !plugin_notice_detail && self.task_dialog.is_some() && reveal>0.9 {self.task_editor_inputs(ui,origin,&mut cmds);}
-        if !plugin_notice_detail && self.calendar.draft.is_some() && reveal>0.9 {self.calendar_editor_inputs(ui,origin,&mut cmds);}
+        if !page_inputs_blocked && !plugin_notice_detail && self.task_dialog.is_some() && reveal>0.9 {self.task_editor_inputs(ui,origin,&mut cmds);}
+        if !page_inputs_blocked && !plugin_notice_detail && self.calendar.draft.is_some() && reveal>0.9 {self.calendar_editor_inputs(ui,origin,&mut cmds);}
 
         let manual_handle=self.draw_open_handle(ui,win,panel);
         // ---------- 输出 ----------
@@ -3369,7 +3395,7 @@ impl App {
             || !self.drag_lift.settled(1.0) || !self.drag_stretch.settled(1.0)
             || self.position_drag.is_some() || self.drag_glide.is_some() || self.drag_hot
             || self.hover_since.is_some() && !self.open || self.leave_since.is_some() || page_transition;
-        let editing = self.is_editing();
+        let editing = self.is_editing() || self.page_switcher_open;
         #[cfg(feature="sdk-js")]
         let editing = editing || self.plugin_keyboard.is_some() && self.open;
         let shelf_drop_zone = || self.settings.visible_pages[3].then(||rel(if side {self.island_rect(win,PW,self.expanded_height()).translate(offset)} else {orient(Rect::from_min_size(Pos2::new(cx-PW/2.0,top),Vec2::new(PW,96.0)))}));
@@ -3378,6 +3404,7 @@ impl App {
             .or_else(|| self.image_drop_active().then(|| rel(panel.intersect(win)))).or_else(shelf_drop_zone);
         #[cfg(not(all(windows, feature="sdk-js")))]
         let file_drop_zone = self.image_drop_active().then(|| rel(panel.intersect(win))).or_else(shelf_drop_zone);
+        let file_drop_zone=file_drop_zone.filter(|_|!page_switcher_was_open && !self.page_switcher_open);
         FrameOut {
             geometry_transitioning,
             region: rel(floating_toast.into_iter().chain(self.shelf_menu_rect.map(|r|r.union(r + ctx.style().visuals.popup_shadow.margin()).expand(1.0 / ctx.pixels_per_point()))).fold(region,Rect::union).intersect(ui.max_rect())),
@@ -3407,7 +3434,7 @@ impl App {
 
     #[cfg(all(windows, feature="sdk-js"))]
     fn active_file_drop(&self, env: &Env) -> Option<&str> {
-        if self.control_center_open || !self.open || self.reveal <= 0.95 || self.drag_hot || self.drag_departing || self.is_editing()
+        if self.page_switcher_open || self.control_center_open || !self.open || self.reveal <= 0.95 || self.drag_hot || self.drag_departing || self.is_editing()
             || self.position_drag.is_some() || self.drag_glide.is_some()
             || self.plugin_notice_detail_open() || env.screen_locked || env.fullscreen_hidden
             || self.page_from != self.page && self.page_e() < PAGE_TURN_DURATION
@@ -4513,9 +4540,15 @@ impl App {
     }
 
     fn panel_body(&mut self, c: &Card, env: &Env, cmds: &mut Vec<Cmd>) -> bool {
+        if self.page_switcher_open {
+            self.draw_page_switcher(c);
+            self.draw_page_switcher_button(c, cmds);
+            return false;
+        }
         if self.control_center_open {
             self.draw_control_center(c, env, cmds);
             self.nav(c);
+            self.draw_page_switcher_button(c, cmds);
             return false;
         }
         let settings_card=if self.side() {c.edge_control(380.0,4.0,28.0,28.0)} else {Some(c.clone())};
@@ -4565,7 +4598,90 @@ impl App {
         }
         self.nav(c);
         if self.page==0 && c.live {self.draw_music_volume(c,cmds);}
+        self.draw_page_switcher_button(c, cmds);
         in_tx
+    }
+
+    /// 宿主入口独立于快捷图标插件，沿用原有页面开关、排序和切页路线。
+    fn draw_page_switcher_button(&mut self, c: &Card, cmds: &mut Vec<Cmd>) {
+        let nav_height=if !self.page_switcher_open && self.page_shortcuts_enabled() { PAGE_SHORTCUT_ROW_H } else { 0.0 };
+        let y=self.page_height.pos-nav_height-31.0;
+        let Some(button)=c.edge_control(10.0,y,24.0,24.0) else {return;};
+        let response=button.hit(10.0,y,24.0,24.0,"page-switcher")
+            .on_hover_text(crate::tr!("切换功能", "Pages"))
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let (hover,press)=button.hover_t(&response);
+        let ink=if self.page_switcher_open {theme::WHITE}else{paint::mix(theme::GRAY,theme::WHITE,hover)};
+        button.fill(11.0,y+1.0,22.0,22.0,6.0,Color32::from_white_alpha((if self.page_switcher_open {24.0}else{hover*24.0}) as u8));
+        let icon=button.scaled(22.0,y+12.0,1.0-press*0.08);
+        for dx in [0.0,6.5] {
+            for dy in [0.0,6.5] {icon.fill(16.5+dx,y+6.5+dy,4.5,4.5,1.2,ink);}
+        }
+        if response.clicked() {
+            self.page_switcher_open=!self.page_switcher_open;
+            self.wheel_delta=0.0;
+            self.page_scroll_area=None;
+            if self.page_switcher_open {
+                let current=self.navigation_pages().position(|page|page==self.page).unwrap_or(0);
+                self.page_switcher_first=current/PAGE_SWITCHER_CAPACITY*PAGE_SWITCHER_CAPACITY;
+                self.music_volume_open=false;
+                if self.adding || self.editing.is_some() {self.todo_input_focused=false;}
+                #[cfg(feature="sdk-js")]
+                {self.plugin_keyboard=None;}
+                cmds.push(Cmd::Focus);
+            }
+            c.ui.ctx().request_repaint();
+        }
+    }
+
+    fn draw_page_switcher(&mut self, c: &Card) {
+        // 正文不在本帧绘制，也不注册其控件，避免选择器空白处点击穿透。
+        let back=c.hit(12.0,5.0,28.0,27.0,"page-switcher-back")
+            .on_hover_text(crate::tr!("返回当前功能", "Back to current page"))
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let (hover,press)=c.hover_t(&back);
+        paint::chevron(c,26.0,18.0,-1.0,hover,press);
+        c.text(46.0,25.0,crate::tr!("切换功能", "Pages"),size::TITLE,W::Bold,theme::WHITE,H::Left);
+        if back.clicked() {self.page_switcher_open=false;return;}
+
+        let pages:Vec<_>=self.navigation_pages().collect();
+        let last=pages.len().saturating_sub(1)/PAGE_SWITCHER_CAPACITY*PAGE_SWITCHER_CAPACITY;
+        self.page_switcher_first=self.page_switcher_first.min(last);
+        let start=self.page_switcher_first;
+        let mut target=None;
+        for (slot,&page) in pages.iter().skip(start).take(PAGE_SWITCHER_CAPACITY).enumerate() {
+            let x=38.0+(slot%3) as f32*116.0;
+            let y=45.0+(slot/3) as f32*44.0;
+            let Some(tile)=c.edge_control(x,y,110.0,40.0) else {continue;};
+            let name=self.navigation_page_name(page);
+            let response=tile.hit(x,y,110.0,40.0,("page-switcher-page",page))
+                .on_hover_text(name)
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let (hover,press)=tile.hover_t(&response);
+            let active=page==self.page;
+            let tile=tile.scaled(x+55.0,y+20.0,1.0-press*0.025);
+            tile.fill(x,y,110.0,40.0,8.0,Color32::from_white_alpha((if active {30.0+hover*12.0}else{12.0+hover*14.0}) as u8));
+            if active {tile.stroke(x+0.5,y+0.5,109.0,39.0,7.5,1.0,Color32::from_white_alpha(80));}
+            let label=tile.fit(name,11.5,W::Semibold,94.0);
+            tile.clipped(x+8.0,y+5.0,94.0,30.0).text(x+55.0,y+24.0,&label,11.5,W::Semibold,theme::WHITE,H::Center);
+            if response.clicked() {target=Some(page);}
+        }
+        if pages.len()>PAGE_SWITCHER_CAPACITY {
+            let y=self.page_height.pos-31.0;
+            let count=pages.len().div_ceil(PAGE_SWITCHER_CAPACITY);
+            c.text(PW/2.0,y+16.0,&format!("{} / {}",start/PAGE_SWITCHER_CAPACITY+1,count),10.0,W::Regular,theme::GRAY,H::Center);
+            for (x,next,id) in [(163.0,false,"page-switcher-previous"),(232.0,true,"page-switcher-next")] {
+                let enabled=if next {start<last}else{start>0};
+                let Some(button)=c.edge_control(x,y,24.0,24.0) else {continue;};
+                let button=if enabled {button}else{button.ghost().faded(0.35)};
+                let response=button.hit(x,y,24.0,24.0,id)
+                    .on_hover_text(if next {crate::tr!("下一组功能", "Next pages")}else{crate::tr!("上一组功能", "Previous pages")});
+                let (hover,press)=button.hover_t(&response);
+                paint::chevron(&button,x+12.0,y+12.0,if next {1.0}else{-1.0},hover,press);
+                if response.clicked() {self.page_switcher_first=if next {start+PAGE_SWITCHER_CAPACITY}else{start-PAGE_SWITCHER_CAPACITY};}
+            }
+        }
+        if let Some(page)=target {self.show_page(page);}
     }
 
     #[cfg(feature="sdk-js")]
@@ -4600,7 +4716,7 @@ impl App {
     #[cfg(feature="sdk-js")]
     fn handle_plugin_keyboard(&mut self, ctx: &egui::Context, env: &Env, notice_detail: bool) {
         let jump = self.plugins.take_keyboard_jump();
-        if !self.open || env.screen_locked || env.fullscreen_hidden || notice_detail || self.is_editing()
+        if !self.open || self.page_switcher_open || env.screen_locked || env.fullscreen_hidden || notice_detail || self.is_editing()
             || ctx.viewport(|viewport| viewport.ime_owns_keys)
         {
             self.plugin_keyboard = None;

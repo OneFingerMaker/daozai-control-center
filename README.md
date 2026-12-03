@@ -13,7 +13,13 @@
 | [当前测试版：v0.6.74（#8.1）](https://github.com/OneFingerMaker/daozai-control-center/releases/tag/windows-test-8-1) | 控制中心、音量、亮度、Wi-Fi、截图录屏、实时性能曲线，以及可排序的工作台与托盘入口、图片编辑与后台任务、液态交互、图片剪贴板、A 股／美股行情、系统内存优化、自定义磨砂配色、30 / 60 / 120 帧设置与兼容渲染最高 60 帧优化 |
 | [历史测试版：#4.1](https://github.com/OneFingerMaker/daozai-control-center/releases/tag/windows-test-4-1) | 早期控制中心、系统控制与截图录屏；不包含 v0.6.74 新增的工作台、图片流程和交互模块 |
 
-本页功能对应已发布的 **v0.6.74 Windows 测试版**。安装版为 `Daozai-Setup-v0.6.74-x64.exe`，免安装版为 `Daozai-v0.6.74-windows-x64.zip`。请结合 Release 标签和随包的 `BUILD-INFO.txt` 核对批次；更新范围与实际验证结果见[发布说明](docs/RELEASE_NOTES.md)。硬件效果、透明显示与跨应用操作仍需在用户的 Windows 设备上验收。
+上表对应已发布的 **v0.6.74 Windows 测试版**。安装版为 `Daozai-Setup-v0.6.74-x64.exe`，免安装版为 `Daozai-v0.6.74-windows-x64.zip`。请结合 Release 标签和随包的 `BUILD-INFO.txt` 核对批次；更新范围与实际验证结果见[发布说明](docs/RELEASE_NOTES.md)。硬件效果、透明显示与跨应用操作仍需在用户的 Windows 设备上验收。
+
+## 开发中：更直接的交互与应用隐私
+
+参考 [DotIsle 5.2 视频](https://www.bilibili.com/video/BV1Ph1AzUEbi/)与[官方项目](https://github.com/Heiamer/DotIsle)，从现有功能开始逐步改进。本轮增加岛内功能总览，在「设置 → 外观」直接调整展开方式和暂停／恢复，并为收到过 Windows 通知的应用分别设置接收和正文隐私。
+
+这些改动尚未包含在上面的 v0.6.74 安装包中。具体操作见[使用指南的待验收部分](docs/USAGE.md#待验收功能入口与应用隐私)，后续音乐、材质和任务栏方向见[渐进优化说明](docs/DOTISLE_MIGRATION.md)。本轮不启动安装包构建和发布。
 
 ## 工作台与系统控制
 

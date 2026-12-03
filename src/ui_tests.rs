@@ -22,6 +22,10 @@ mod weather_source;
 mod lyrics_switch;
 #[path="settings_redesign_ui_tests.rs"]
 mod settings_redesign;
+#[path="page_switcher_ui_tests.rs"]
+mod page_switcher;
+#[path="notification_privacy_ui_tests.rs"]
+mod notification_privacy;
 use eframe::egui::{self, Pos2, Rect, Vec2};
 use std::sync::Mutex;
 
