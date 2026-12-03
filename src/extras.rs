@@ -1017,8 +1017,9 @@ mod tests {
 
     #[test]
     fn settings_groups_keep_every_page_reachable() {
-        let groups = ["通用", "音乐", "专注与健康", "专注与健康", "待办与置物", "待办与置物", "消息提醒", "邮箱", "日程", "关于", "页面管理", "AI 额度", "天气", "外观", "位置", "系统性能", "无线设备"];
+        let groups = ["通用", "音乐", "", "", "待办与置物", "待办与置物", "消息提醒", "邮箱", "日程", "关于", "页面管理", "AI 额度", "天气", "外观", "位置", "系统性能", "无线设备"];
         for (tab, expected) in groups.iter().enumerate() {
+            if matches!(tab,2|3) { continue; }
             let groups = settings_groups();
             let matches: Vec<_> = groups.iter().filter(|(_,start,end,_)| (*start..=*end).contains(&tab)).collect();
             assert_eq!(matches.len(), 1, "页面 {tab} 必须且只能属于一个分组");
@@ -1200,165 +1201,11 @@ fn notice_button(c:&Card,x:f32,y:f32,w:f32,text:&str,id:&str)->bool {
     b.centered_text(x+w/2.0,y+10.0,text,10.5,W::Semibold,theme::WHITE,H::Center);
     r.clicked()
 }
+
 fn setting_button(c:&Card,x:f32,y:f32,w:f32,text:&str,on:bool,id:&str)->bool {
     let (r,b)=crate::paint::capsule(c,x,y,w,19.0,id,if on{Color32::from_rgb(39,94,150)}else{theme::BTN},theme::BTN_HOVER);
     b.text(x+w/2.0,y+13.3,text,10.5,W::Semibold,theme::WHITE,H::Center);
     r.clicked()
-}
-fn hhmm(m:u32)->String{format!("{:02}:{:02}",m/60%24,m%60)}
-/// 岛内小开关（与健康页右上开关同款）。
-fn island_switch(c:&Card,x:f32,y:f32,on:bool,id:&str)->bool{
-    let r=c.hit(x-2.0,y-2.0,38.0,24.0,id);
-    let (hv,_)=c.hover_t(&r);
-    let track=if on{theme::SIT_GREEN}else{Color32::from_rgb(58,58,62)};
-    c.fill(x,y,34.0,20.0,10.0,crate::paint::mix(track,theme::WHITE,hv*0.08));
-    c.circle(if on{x+24.0}else{x+10.0},y+10.0,8.0,theme::WHITE);
-    r.clicked()
-}
-impl App {
-    fn health_time_summary(&self)->String{
-        let s=&self.settings;
-        let hours=format!("{:02}:00–{:02}:00",s.water_start,s.water_end);
-        if s.lunch_rest{crate::tr!("{hours} · 午休 {}–{}", "{hours} · Lunch break {}–{}";hhmm(s.lunch_start),hhmm(s.lunch_end))}else{hours}
-    }
-    /// 「提醒时段」二级页：提醒时段起止、午休开关、午休起止（15 分钟一档），喝水和久坐共用。
-    fn health_time_page(&mut self,c:&Card){
-        let row_y=|i:usize|38.0+i as f32*22.0;
-        for i in 1..4{c.fill(44.0,row_y(i)-2.0,326.0,1.0,0.5,Color32::from_rgb(28,28,31));}
-        let y=row_y(0);
-        c.text(44.0,y+13.0,crate::tr!("提醒时段", "Alert Hours"),10.5,W::Regular,theme::GRAY,H::Left);
-        c.text(250.0,y+13.0,crate::tr!("至", "to"),10.5,W::Regular,theme::GRAY,H::Center);
-        for i in 0..2{
-            let hour=if i==0{&mut self.settings.water_start}else{&mut self.settings.water_end};
-            let value=egui::DragValue::new(hour).range(0..=if i==0{23}else{24})
-                .custom_formatter(|v,_|format!("{:02}:00",v as u32))
-                .custom_parser(|t|{let t=t.trim();t.strip_suffix(":00").or_else(||t.strip_suffix("：00")).unwrap_or(t).parse::<u32>().ok().map(|v|v as f64)});
-            let (d,field)=stepper(c,if i==0{238.0}else{370.0},y,value,&format!("hour-{i}"));
-            if field.gained_focus(){self.pending.push(Cmd::Focus);}self.settings_editing|=field.has_focus();
-            if d!=0{let hour=if i==0{&mut self.settings.water_start}else{&mut self.settings.water_end};*hour=(*hour as i32+d).rem_euclid(24) as u32;}
-        }
-        let y=row_y(1);
-        c.text(44.0,y+13.0,crate::tr!("午休不提醒", "Pause at Lunch"),10.5,W::Regular,theme::GRAY,H::Left);
-        if island_switch(c,336.0,y-0.5,self.settings.lunch_rest,"lunch-rest"){self.settings.lunch_rest=!self.settings.lunch_rest;}
-        let y=row_y(2);
-        let on=self.settings.lunch_rest;
-        let lc=c.faded(if on{1.0}else{0.35});let lc=if on{lc}else{lc.ghost()};
-        lc.text(44.0,y+13.0,crate::tr!("午休时间", "Lunch Break"),10.5,W::Regular,theme::GRAY,H::Left);
-        lc.text(250.0,y+13.0,crate::tr!("至", "to"),10.5,W::Regular,theme::GRAY,H::Center);
-        for i in 0..2{
-            let minute=if i==0{&mut self.settings.lunch_start}else{&mut self.settings.lunch_end};
-            let value=egui::DragValue::new(minute).range(0..=1439).speed(1.0).custom_formatter(|v,_|hhmm(v as u32))
-                .custom_parser(|t|{let (h,m)=t.trim().split_once([':','：'])?;Some((h.parse::<u32>().ok()?.min(23)*60+m.parse::<u32>().ok()?.min(59)) as f64)});
-            let (d,field)=stepper(&lc,if i==0{238.0}else{370.0},y,value,&format!("lunch-{i}"));
-            if field.gained_focus(){self.pending.push(Cmd::Focus);}self.settings_editing|=field.has_focus();
-            if d!=0{let minute=if i==0{&mut self.settings.lunch_start}else{&mut self.settings.lunch_end};*minute=(*minute as i32+d*15).rem_euclid(1440) as u32;}
-        }
-        c.text(44.0,row_y(3)+13.0,crate::tr!("喝水和久坐提醒都只在提醒时段内、午休以外弹出", "Hydration and stand-up alerts pause during lunch."),10.5,W::Regular,theme::GRAY,H::Left);
-    }
-}
-fn island_number_field(c:&Card,rect:Rect,value:egui::DragValue<'_>,id:impl std::hash::Hash)->egui::Response {
-    let mut ui=egui::Ui::new(c.ui.ctx().clone(),egui::Id::new(id),egui::UiBuilder::new().layer_id(c.ui.layer_id()).max_rect(rect).style(c.ui.style().clone()));
-    ui.set_clip_rect(c.painter.clip_rect());ui.set_opacity(c.painter.opacity());if !c.live{ui.disable();}
-    ui.spacing_mut().interact_size=rect.size();ui.spacing_mut().button_padding=egui::vec2(2.0,1.0);
-    ui.style_mut().drag_value_text_style=egui::TextStyle::Body;
-    ui.style_mut().text_styles.insert(egui::TextStyle::Body,c.font(11.0,W::Bold));
-    ui.style_mut().explanation_tooltips=false;
-    ui.visuals_mut().widgets.inactive.weak_bg_fill=Color32::TRANSPARENT;
-    crate::quota_ui::bar_tooltip(ui.put(rect,value.update_while_editing(false)),crate::tr!("点击输入数值", "Click to enter a value").into())
-}
-/// 加减器：[−] 可输入数值 [+]，右缘对齐到 right。
-fn stepper(c:&Card,right:f32,y:f32,value:egui::DragValue<'_>,id:&str)->(i32,egui::Response) {
-    let (w,vw)=(25.0,58.0);
-    let x=right-w*2.0-vw;
-    let field=island_number_field(c,c.rect(x+w,y,vw,19.0),value,("health-number",id));
-    let delta=if setting_button(c,x,y,w,"−",false,&format!("{id}-minus")){-1}
-        else if setting_button(c,right-w,y,w,"+",false,&format!("{id}-plus")){1}else{0};
-    (delta,field)
-}
-impl App {
-    pub(crate) fn page_settings(&mut self,c:&Card) {
-        let help=match self.settings_category{0=>crate::tr!("外观与系统", "Appearance and system"),1=>crate::tr!("调整喝水、久坐与提醒时段", "Hydration, stand-up alerts, and alert hours"),2=>crate::tr!("点击分钟数可直接输入，也可用加减微调", "Click a duration to type, or use + and −."),_=>crate::tr!("通知", "Notifications")};
-        if self.settings_category!=1{c.text(44.0,44.0,help,10.5,W::Regular,theme::GRAY,H::Left);}
-        let before=format!("{:?}",self.settings);
-        self.settings_editing=false;
-        match self.settings_category {
-            0=>{
-                let choices=[(crate::tr!("吉祥物", "Mascot"),self.settings.pet),(crate::tr!("极简刘海", "Minimal Mode"),self.settings.minimal),(crate::tr!("系统提示", "System Alerts"),self.settings.system_hud),(crate::tr!("全屏隐藏", "Hide in Full Screen"),self.settings.hide_fullscreen)];
-                for (i,(name,on)) in choices.iter().enumerate(){let x=42.0+(i%2) as f32*169.0;let y=57.0+(i/2) as f32*27.0;let text=format!("{}  {}",name,if *on{crate::tr!("开", "On")}else{crate::tr!("关", "Off")});if setting_button(c,x,y,158.0,&text,*on,&format!("general-{i}")){match i{0=>self.set_pet(!self.settings.pet),1=>self.set_minimal(!self.settings.minimal),2=>self.settings.system_hud=!self.settings.system_hud,_=>self.settings.hide_fullscreen=!self.settings.hide_fullscreen}}}
-                c.text(42.0,116.0,crate::tr!("岛仔收起时常驻；极简模式保留细线", "Minimal mode shows a thin line when collapsed."),10.5,W::Regular,theme::GRAY,H::Left);
-            }
-            1 if self.health_time=>self.health_time_page(c),
-            1=>{
-                // 与健康页同一套切换（标题旁的水滴 / 椅子）；四行一列，标签靠左、加减器靠右对齐。
-                // 喝水三行、久坐一行加两句说明；最后一行「提醒时段」两边共用，位置不变。
-                let sv=self.sit_view_t.pos.clamp(0.0,1.0);
-                let row_y=|i:usize|38.0+i as f32*22.0;
-                for i in 1..4{c.fill(44.0,row_y(i)-2.0,326.0,1.0,0.5,Color32::from_rgb(28,28,31));}
-                if sv<0.99{
-                    let wc=c.faded(1.0-sv);let wc=if self.sit_mode{wc.ghost()}else{wc};
-                    for (i,label) in [crate::tr!("每日目标", "Daily Goal"),crate::tr!("每次记录", "Serving Size"),crate::tr!("提醒间隔", "Interval")].iter().enumerate(){
-                        wc.text(44.0,row_y(i)+13.0,label,10.5,W::Regular,theme::GRAY,H::Left);
-                        let goal=self.water.goal_ml;let mut liters=goal as f32/1000.0;
-                        let value=match i {
-                            0=>egui::DragValue::new(&mut liters).range(0.5..=6.0).speed(0.25).suffix(" L").min_decimals(1).max_decimals(2),
-                            1=>egui::DragValue::new(&mut self.settings.serving_ml).range(50..=1000).speed(50.0).suffix(" ml"),
-                            _=>egui::DragValue::new(&mut self.settings.water_minutes).range(5..=180).speed(5.0).suffix(crate::tr!(" 分钟", " min")),
-                        };
-                        let (d,field)=stepper(&wc,370.0,row_y(i),value,&format!("water-{i}"));
-                        if field.gained_focus(){self.pending.push(Cmd::Focus);}self.settings_editing|=field.has_focus();
-                        match i {
-                            0=>{self.water.goal_ml=((liters*1000.0).round() as i32+d*250).clamp(500,6000) as u32;if self.water.goal_ml!=goal{self.water.save();}}
-                            1=>self.settings.serving_ml=(self.settings.serving_ml as i32+d*50).clamp(50,1000) as u32,
-                            _=>self.settings.water_minutes=(self.settings.water_minutes as i32+d*5).clamp(5,180) as u32,
-                        }
-                    }
-                }
-                if sv>0.01{
-                    let sc=c.faded(sv);let sc=if self.sit_mode{sc}else{sc.ghost()};
-                    sc.text(44.0,row_y(0)+13.0,crate::tr!("坐满多久提醒", "Sitting Limit"),10.5,W::Regular,theme::GRAY,H::Left);
-                    let value=egui::DragValue::new(&mut self.settings.sit_minutes).range(15..=180).speed(5.0).suffix(crate::tr!(" 分钟", " min"));
-                    let (d,field)=stepper(&sc,370.0,row_y(0),value,"sit");
-                    if field.gained_focus(){self.pending.push(Cmd::Focus);}self.settings_editing|=field.has_focus();
-                    if d!=0{self.settings.sit_minutes=(self.settings.sit_minutes as i32+d*5).clamp(15,180) as u32;}
-                    sc.text(44.0,row_y(1)+13.0,crate::tr!("专注计时进行中不打扰，专注结束后再提醒", "Alerts resume after the focus timer ends."),10.5,W::Regular,theme::GRAY,H::Left);
-                    sc.text(44.0,row_y(2)+13.0,crate::tr!("提醒后常驻，点击确认或起身后重新计时", "Dismiss the alert or stand up to reset the timer."),10.5,W::Regular,theme::GRAY,H::Left);
-                }
-                // 最后一行两边共用：提醒时段 + 午休的摘要，点进二级页修改。
-                let y=row_y(3);
-                let r=c.hit(40.0,y-2.0,334.0,22.0,"health-time").on_hover_text(crate::tr!("设置提醒时段和午休免打扰", "Set alert hours and a quiet lunch break"));
-                let (hv,_)=c.hover_t(&r);
-                if hv>0.0{c.fill(40.0,y-2.0,334.0,22.0,8.0,Color32::from_white_alpha((hv*14.0) as u8));}
-                c.text(44.0,y+13.0,crate::tr!("提醒时段", "Alert Hours"),10.5,W::Regular,theme::GRAY,H::Left);
-                c.text(356.0,y+13.0,&self.health_time_summary(),10.5,W::Semibold,theme::WHITE,H::Right);
-                c.text(366.0,y+13.5,"›",14.0,W::Bold,theme::GRAY,H::Center);
-                if r.clicked(){self.health_time=true;}
-            }
-            2=>{
-                for (i,name) in [crate::tr!("专注", "Focus"),crate::tr!("休息", "Break")].iter().enumerate(){
-                    let y=53.0+i as f32*23.0;
-                    c.text(48.0,y+13.0,name,10.5,W::Regular,theme::GRAY,H::Left);
-                    let value=if i==0{&mut self.settings.focus_minutes}else{&mut self.settings.rest_minutes};
-                    let max=if i==0{180}else{60};let rect=c.rect(168.0,y,76.0,19.0);
-                    let field=island_number_field(c,rect,egui::DragValue::new(value).range(1..=max).suffix(crate::tr!(" 分钟", " min")),("focus-duration",i));
-                    if field.gained_focus(){self.pending.push(Cmd::Focus);}
-                    self.settings_editing|=field.has_focus();
-                    if setting_button(c,131.0,y,27.0,"−",false,&format!("focus-minus-{i}")){*value=value.saturating_sub(1).max(1);}
-                    if setting_button(c,255.0,y,27.0,"+",false,&format!("focus-plus-{i}")){*value=(*value+1).min(max);}
-                }
-                c.text(315.0,93.0,crate::tr!("下次生效", "Next session"),10.5,W::Regular,theme::GRAY,H::Center);
-            }
-            _=>{
-                if setting_button(c,43.0,56.0,152.0,if self.settings.notifications{crate::tr!("提醒 · 开", "Alerts · On")}else{crate::tr!("提醒 · 关", "Alerts · Off")},self.settings.notifications,"set-notice"){self.settings.notifications=!self.settings.notifications;}
-                if setting_button(c,212.0,56.0,153.0,if self.settings.system_notify && self.settings.sound{crate::tr!("声音 · 开", "Sound · On")}else{crate::tr!("声音 · 关", "Sound · Off")},self.settings.system_notify && self.settings.sound,"set-sound"){
-                    self.settings.sound=!(self.settings.system_notify && self.settings.sound);
-                    if self.settings.sound {self.settings.system_notify=true;}
-                }
-                if setting_button(c,43.0,84.0,152.0,if self.settings.read_notifications{crate::tr!("断开系统通知", "Disconnect Windows")}else{crate::tr!("连接系统通知", "Connect Windows")},self.settings.read_notifications,"set-listener"){self.pending.push(if self.settings.read_notifications{Cmd::DisconnectNotifications}else{Cmd::RequestNotifications});}
-                let status=c.fit(&self.listener_status,10.5,W::Regular,170.0);c.text(210.0,97.0,&status,10.5,W::Regular,theme::GRAY,H::Left);
-            }
-        }
-        if before!=format!("{:?}",self.settings){self.settings.save();}
-    }
 }
 
 fn switch(ui:&mut egui::Ui,value:&mut bool)->bool {
@@ -1574,6 +1421,7 @@ fn settings_toggle_chip(ui:&mut egui::Ui,text:&str,on:bool)->egui::Response{
 fn settings_page_icon(page:usize)->egui::ImageSource<'static>{
     use crate::app::*;
     let (name,bytes):(&str,&'static [u8])=match page {
+        CONTROL_CENTER_PAGE=>("control-center",include_bytes!("../assets/settings-icons/system/control-center.svg")),
         MUSIC_PAGE=>("music",include_bytes!("../assets/settings-icons/system/music.svg")),
         FOCUS_PAGE=>("focus",include_bytes!("../assets/settings-icons/system/focus.svg")),
         WATER_PAGE=>("health",include_bytes!("../assets/settings-icons/system/health.svg")),
@@ -1597,7 +1445,7 @@ fn paint_wireless_settings_icon(ui:&egui::Ui,rect:egui::Rect,icon:egui::ImageSou
 /// 设置分页对应的功能模块（页面序号）；通用、外观、位置、消息提醒、关于、页面管理不属于任何模块。
 pub(crate) fn settings_tab_module(tab:usize)->Option<usize>{
     use crate::app::*;
-    match tab {1=>Some(MUSIC_PAGE),2=>Some(FOCUS_PAGE),3=>Some(WATER_PAGE),4=>Some(TODO_PAGE),5=>Some(SHELF_PAGE),7=>Some(MAIL_PAGE),8=>Some(CALENDAR_PAGE),11=>Some(QUOTA_PAGE),12=>Some(WEATHER_PAGE),15=>Some(PERFORMANCE_PAGE),SETTINGS_TAB_WIRELESS=>Some(BLUETOOTH_PAGE),_=>None}
+    match tab {SETTINGS_TAB_CONTROL_CENTER=>Some(CONTROL_CENTER_PAGE),1=>Some(MUSIC_PAGE),2=>Some(FOCUS_PAGE),3=>Some(WATER_PAGE),4=>Some(TODO_PAGE),5=>Some(SHELF_PAGE),7=>Some(MAIL_PAGE),8=>Some(CALENDAR_PAGE),11=>Some(QUOTA_PAGE),12=>Some(WEATHER_PAGE),15=>Some(PERFORMANCE_PAGE),SETTINGS_TAB_WIRELESS=>Some(BLUETOOTH_PAGE),_=>None}
 }
 
 pub(crate) fn settings_label(ui:&mut egui::Ui,text:&str){
@@ -1605,133 +1453,6 @@ pub(crate) fn settings_label(ui:&mut egui::Ui,text:&str){
     ui.add_space(9.0);
     ui.label(egui::RichText::new(text).size(11.5).color(settings_color(ctx,Color32::from_gray(185),Color32::from_gray(70))));
     ui.add_space(2.0);
-}
-const SUPPORT_RECENT_URI: &str = "support-recent-uri";
-const SUPPORT_WALL_URI: &str = "support-wall-uri";
-const BUNDLED_SUPPORTERS: usize = 108;
-
-fn support_author(ui:&mut egui::Ui, supporters: &mut crate::supporters::State){
-    supporters.refresh(ui.ctx());
-    let snapshot = supporters.snapshot();
-    let wall_id = egui::Id::new("support-author-wall");
-    if ui.ctx().data(|data| data.get_temp::<bool>(wall_id).unwrap_or(false)) {
-        release_support_image(ui.ctx(), SUPPORT_RECENT_URI);
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(crate::tr!("感谢墙", "Supporters")).size(17.0).strong());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.link(crate::tr!("← 返回", "← Back")).clicked() {
-                    ui.ctx().data_mut(|data| data.insert_temp(wall_id, false));
-                }
-            });
-        });
-        ui.label(egui::RichText::new(crate::tr!("按累计支持排序", "Ranked by total contributions")).size(11.0).weak());
-        ui.add_space(4.0);
-        let image = match snapshot {
-            Some(data) => egui::Image::from_bytes(format!("bytes://supporters/wall-{}.webp", data.version), data.wall.clone()),
-            None => egui::Image::new(egui::include_image!("../assets/support/wall.webp")),
-        }.fit_to_original_size(1.0).max_width(ui.available_width()).alt_text(crate::tr!("岛仔感谢墙", "Daozai supporters"));
-        add_support_image(ui, image, SUPPORT_WALL_URI);
-        return;
-    }
-    release_support_image(ui.ctx(), SUPPORT_WALL_URI);
-    let id=egui::Id::new("support-author-open");
-    let open=ui.ctx().data(|data|data.get_temp::<bool>(id).unwrap_or(false));
-    if !open {release_support_codes(ui.ctx());}
-    let dark=ui.visuals().dark_mode;
-    ui.scope(|ui|{
-    if !open {
-    egui::Frame::new().fill(if dark{Color32::from_rgb(42,37,53)}else{Color32::from_rgb(239,233,250)})
-        .corner_radius(10.0).inner_margin(egui::Margin::symmetric(12,8)).show(ui,|ui|{
-            let image_width=120.0;
-            let text_width=(ui.available_width()-image_width-ui.spacing().item_spacing.x).max(0.0);
-            ui.horizontal(|ui|{
-                ui.allocate_ui_with_layout(egui::vec2(text_width,64.0),egui::Layout::top_down(egui::Align::Min).with_main_align(egui::Align::Center),|ui|{
-                    ui.set_max_width(text_width);
-                    ui.label(egui::RichText::new(crate::tr!("请小唐喝杯咖啡", "Buy Xiaotang a coffee")).size(19.0).strong());
-                    ui.add(egui::Label::new(crate::tr!("岛仔陪你认真生活，你的支持，陪小唐把它慢慢做好。", "Your support helps Xiaotang keep improving Daozai.")).wrap());
-                });
-                ui.add(egui::Image::new(egui::include_image!("../assets/support/daozai-coffee.svg")).fit_to_exact_size(egui::vec2(image_width,62.5)));
-            });
-        });
-    } else {
-        ui.set_min_height(200.0);
-        let ctx=ui.ctx().clone();
-        // 只解码一次并裁出二维码区域，按实际显示像素缩小：原图解码后两张合计约 17MB，缩小后不到 1MB。
-        let pixels=((180.0*ctx.pixels_per_point()).ceil() as u32).clamp(180,600);
-        ui.columns(2,|columns|{
-            for (i,(name,bytes,crop,color)) in [
-                (crate::tr!("微信支付", "WeChat Pay"),include_bytes!("../assets/support/support-wechat-original.jpg").as_slice(),[330.0,370.0,600.0],Color32::from_rgb(5,160,80)),
-                (crate::tr!("支付宝", "Alipay"),include_bytes!("../assets/support/support-alipay-original.jpg").as_slice(),[200.0,660.0,860.0],Color32::from_rgb(22,120,255)),
-            ].into_iter().enumerate(){
-                let texture_id=egui::Id::new(("support-author-qr",i));
-                let texture=ctx.data_mut(|data|data.get_temp::<egui::TextureHandle>(texture_id)).filter(|texture|texture.size()==[pixels as usize;2]).unwrap_or_else(||{
-                    let image=support_code_image(bytes,crop,pixels);
-                    let texture=ctx.load_texture(name,image,egui::TextureOptions::LINEAR);
-                    ctx.data_mut(|data|data.insert_temp(texture_id,texture.clone()));texture
-                });
-                let uv=egui::Rect::from_min_max(egui::pos2(0.0,0.0),egui::pos2(1.0,1.0));
-                columns[i].vertical_centered(|ui|{
-                    ui.label(egui::RichText::new(name).color(color).strong());
-                    let side=ui.available_width().min(156.0);
-                    ui.add(egui::Image::new((texture.id(),egui::vec2(side,side))).uv(uv));
-                    ui.label(egui::RichText::new(if i==0{crate::tr!("打开微信扫一扫", "Scan in WeChat")}else{crate::tr!("打开支付宝扫一扫", "Scan in Alipay")}).size(11.0));
-                });
-            }
-        });
-    }
-    });
-    let button=egui::Button::new(egui::RichText::new(if open{crate::tr!("返回", "Back")}else{crate::tr!("请喝咖啡 · 支持作者", "Buy the developer a coffee")}).color(Color32::from_rgb(33,27,51)))
-        .fill(Color32::from_rgb(182,163,245)).corner_radius(8.0);
-    if ui.add_sized([ui.available_width(),32.0],button).clicked(){
-        ui.ctx().data_mut(|data|data.insert_temp(id,!open));
-    }
-    ui.add_space(if open{4.0}else{7.0});
-    ui.label(egui::RichText::new(crate::tr!("完全自愿 · 感谢每一份支持 · 不影响功能使用", "Contributions are optional. Thank you for your support.")).size(11.0).color(ui.visuals().weak_text_color()));
-    if !open {
-        ui.add_space(4.0);
-        ui.separator();
-        let count = snapshot.map_or(BUNDLED_SUPPORTERS, |data| data.count);
-        ui.label(crate::tr!("已有 {count} 位朋友请岛仔喝过咖啡", "{count} people have supported Daozai";));
-        let view_wall = ui.horizontal_wrapped(|ui| {
-            ui.label(egui::RichText::new(crate::tr!("最近支持", "Recent Supporters")).size(11.0).weak());
-            let image = match snapshot {
-                Some(data) => egui::Image::from_bytes(format!("bytes://supporters/recent-{}.webp", data.version), data.recent.clone()),
-                None => egui::Image::new(egui::include_image!("../assets/support/recent.webp")),
-            }.max_size(egui::vec2(190.0, 29.0)).alt_text(crate::tr!("最近支持的朋友", "Recent Daozai supporters"));
-            add_support_image(ui, image, SUPPORT_RECENT_URI);
-            ui.link(crate::tr!("查看感谢墙 →", "View supporters →")).clicked()
-        }).inner;
-        if view_wall {
-            ui.ctx().data_mut(|data| data.insert_temp(wall_id, true));
-            supporters.refresh_on_open(ui.ctx());
-        }
-    } else {
-        release_support_image(ui.ctx(), SUPPORT_RECENT_URI);
-    }
-}
-
-fn add_support_image(ui: &mut egui::Ui, image: egui::Image<'_>, key: &str) {
-    if let Some(uri) = image.uri() {
-        let previous = ui.ctx().data_mut(|data| {
-            let slot = data.get_temp_mut_or_default::<String>(egui::Id::new(key));
-            (slot.as_str() != uri).then(|| std::mem::replace(slot, uri.to_owned()))
-        });
-        if let Some(previous) = previous.filter(|old| !old.is_empty()) {
-            ui.ctx().forget_image(&previous);
-        }
-    }
-    ui.add(image);
-}
-
-fn release_support_image(ctx: &egui::Context, key: &str) {
-    if let Some(uri) = ctx.data_mut(|data| data.remove_temp::<String>(egui::Id::new(key))) {
-        ctx.forget_image(&uri);
-    }
-}
-
-fn release_support_images(ctx: &egui::Context) {
-    let uris = ctx.data_mut(|data| [SUPPORT_RECENT_URI, SUPPORT_WALL_URI].map(|key| data.remove_temp::<String>(egui::Id::new(key))));
-    for uri in uris.into_iter().flatten() { ctx.forget_image(&uri); }
 }
 pub(crate) fn settings_control_row(ui:&mut egui::Ui,title:&str,label_width:f32,controls:impl FnOnce(&mut egui::Ui)->egui::Response)->egui::Response{
     ui.horizontal(|ui|{
@@ -1884,10 +1605,6 @@ fn number_stepper<N:egui::emath::Numeric>(ui:&mut egui::Ui,value:&mut N,min:N,ma
     });
     changed
 }
-/// 时段行的宽度：两个加减器（−、输入框、+ 各间隔 6）加中间的「至」和两侧间距。
-/// 区域刚好装下内容，靠右放置时右边缘就和单个加减器对齐。
-const TIME_RANGE_HOURS_W:f32=(26.0+6.0+48.0+6.0+26.0)*2.0+8.0+13.0+8.0;
-const TIME_RANGE_CLOCK_W:f32=(26.0+6.0+56.0+6.0+26.0)*2.0+8.0+13.0+8.0;
 /// 时刻加减器（一天中的分钟数，15 分钟一档，跨午夜循环），中间可直接输入 12:30。
 pub(crate) fn time_stepper(ui:&mut egui::Ui,value:&mut u32,id:&str)->bool{
     let ctx=&ui.ctx().clone();
@@ -1920,9 +1637,11 @@ pub(crate) const SETTINGS_TAB_WIRELESS: usize = 16;
 pub(crate) const SETTINGS_TAB_PLUGINS: usize = 17;
 #[cfg(feature="sdk-js")]
 pub(crate) const SETTINGS_TAB_PLUGIN_DETAIL: usize = 18;
-/// 侧栏：一项就是一页，不再有页内子标签。专注与健康（2、3）、待办与置物（4、5）各合成一页；
+/// 侧栏：一项就是一页，待办与置物（4、5）合成一页；
 /// 插件和关于固定在左下角，上方一条细线和功能页分开。
 /// 第四列是这一项之前的分组标题。
+pub(crate) const SETTINGS_TAB_CONTROL_CENTER: usize = 19;
+
 fn settings_groups()->[(&'static str,usize,usize,&'static str);15 + cfg!(feature="sdk-js") as usize] {
     [
         (crate::tr!("通用", "General"),0,0,crate::tr!("岛仔", "Daozai")),
@@ -1930,7 +1649,7 @@ fn settings_groups()->[(&'static str,usize,usize,&'static str);15 + cfg!(feature
         (crate::tr!("位置", "Position"),SETTINGS_TAB_POSITION,SETTINGS_TAB_POSITION,""),
         (crate::tr!("页面管理", "Pages"),SETTINGS_TAB_PAGES,SETTINGS_TAB_PAGES,""),
         (crate::tr!("音乐", "Music"),1,1,crate::tr!("功能", "Features")),
-        (crate::tr!("专注与健康", "Focus & Health"),2,3,""),
+        (crate::tr!("工作台", "Workbench"),SETTINGS_TAB_CONTROL_CENTER,SETTINGS_TAB_CONTROL_CENTER,""),
         (crate::tr!("待办与置物", "Tasks & Shelf"),4,5,""),
         (crate::tr!("消息提醒", "Notifications"),6,6,""),
         (crate::tr!("邮箱", "Mail"),7,7,""),
@@ -2050,7 +1769,7 @@ fn settings_plugin_icon(
 
 impl App {
     fn settings_group_visible(&self,start:usize,end:usize)->bool{
-        (start..=end).any(|tab|settings_tab_module(tab).is_none_or(|page|!self.settings.hidden_settings_pages[page]))
+        (start..=end).any(|tab|settings_tab_module(tab).is_none_or(|page|crate::app::page_available(page) && !self.settings.hidden_settings_pages[page]))
     }
 
     fn settings_sidebar_builtin(
@@ -2058,6 +1777,7 @@ impl App {
         row_h: f32, row_gap: f32,
     ) {
         let icon = match start {
+            SETTINGS_TAB_CONTROL_CENTER=>egui::include_image!("../assets/settings-icons/system/control-center.svg"),
             SETTINGS_TAB_WIRELESS=>egui::include_image!("../assets/device-icons/bluetooth-linear.svg"),
             0=>egui::include_image!("../assets/settings-icons/system/general.svg"),
             11=>egui::include_image!("../assets/settings-icons/system/quota.svg"),
@@ -2148,20 +1868,27 @@ impl App {
         if enable {self.set_page_visible(page,true);}
         if open {
             self.settings_open=false;
-            if page==crate::app::CALENDAR_PAGE {self.open_calendar(None);}
-            else {if page==crate::app::SHELF_PAGE {self.shelf_tab=0;} self.show_page(page);}
+            match page {
+                crate::app::CALENDAR_PAGE => self.open_calendar(None),
+                crate::app::CONTROL_CENTER_PAGE => self.show_workbench(),
+                crate::app::SHELF_PAGE => {
+                    self.shelf_tab=0;
+                    self.show_page(page);
+                }
+                _ => self.show_page(page),
+            }
         }
         self.module_on(page)
     }
     pub fn settings_ui(&mut self,ctx:&egui::Context,autostart:impl Into<crate::model::AutostartState>){
         let autostart=autostart.into();
+        if matches!(self.settings_tab, 2 | 3) { self.settings_tab = SETTINGS_TAB_PAGES; }
         // 设置弹窗独立于页面的灰显区域。模块关掉后撤下弹窗，避免继续操作。
         if !self.module_on(crate::app::MAIL_PAGE) {self.mail.form.open=false;}
         if !self.module_on(crate::app::CALENDAR_PAGE) {self.calendar.form.dismiss_add_dialog();}
         if !self.module_on(crate::app::QUOTA_PAGE)&&self.quota.connect_open {self.quota_close_connection();}
         if !self.settings_open{
-            if self.window_layout().close(){release_support_images(ctx);}
-            release_support_codes(ctx);
+            self.window_layout().close();
             self.weather_source.close();
         }
         self.updates.poll(ctx);
@@ -2330,9 +2057,8 @@ impl App {
                     }
                 });
                 ui.add_space(6.0);
-                // 合并页：健康（3）并入专注（2），置物（4→5）并入待办，旧序号仍能打开对应页面。
-                let tab=match self.settings_tab {3=>2,5=>4,t=>t};
-                if tab != 9 { release_support_images(ctx); }
+                // 置物（5）并入待办（4），沿用旧序号打开对应页面。
+                let tab=match self.settings_tab {5=>4,t=>t};
                 let scroll = egui::ScrollArea::vertical().auto_shrink([false,false]);
                 #[cfg(feature="sdk-js")]
                 let scroll = if let Some((id, _)) = plugin { scroll.id_salt(("settings-plugin-scroll", id)) }
@@ -2354,6 +2080,12 @@ impl App {
                     #[cfg(any(feature="sdk-js",feature="sdk-wasm"))]
                     if tab==4 {crate::sdk_spike::live_settings(ui);}
                     match tab {
+                    SETTINGS_TAB_CONTROL_CENTER=>{
+                        self.settings_feature_header(ui,crate::app::CONTROL_CENTER_PAGE,crate::tr!("图片处理、后台任务与系统控制", "Image tools, background tasks, and system controls"),|_,_|{});
+                        settings_card(ui,|ui|{
+                            settings_hint(ui,crate::tr!("在页面管理中调整工作台的顺序。关闭后停止 AI 操作，已提交的图片任务继续处理。", "Reorder the Workbench in Pages. Turning it off stops AI actions while queued image tasks finish."));
+                        });
+                    }
                     15=>{
                         let on=self.settings_feature_header(ui,crate::app::PERFORMANCE_PAGE,crate::tr!("查看硬件负载和实时吞吐量", "Hardware load and throughput in real time"),|_,_|{});
                         ui.add_enabled_ui(on,|ui|self.performance_settings(ui));
@@ -2437,8 +2169,8 @@ impl App {
                             if self.plugins.page_shortcut_settings(ui,&mut self.settings.show_page_shortcuts,&mut self.settings.hide_page_arrows) {
                                 ui.separator();
                             }
-                            let descriptions=[crate::tr!("播放控制与同步歌词", "Playback controls and synced lyrics"),crate::tr!("番茄钟与休息计时", "Pomodoro and break timers"),crate::tr!("喝水与久坐提醒", "Hydration and stand-up alerts"),crate::tr!("临时收纳文件位置", "Temporarily hold files"),crate::tr!("任务清单与到期提醒", "Task lists and due alerts"),crate::tr!("邮件摘要与验证码", "Mail summaries and verification codes"),crate::tr!("Agent 剩余额度和账号切换", "Remaining AI usage and account switching"),crate::tr!("月历、邮件邀请与工作日程", "Calendar, email invitations, and work events"),crate::tr!("当地天气与七日预报", "Local weather and a seven-day forecast"),crate::tr!("处理器、显卡、内存、网络与磁盘", "CPU, GPU, memory, network, and disk"),crate::tr!("蓝牙设备连接状态与多来源电量", "Bluetooth connection status and battery levels")];
-                            settings_hint(ui,crate::tr!("拖动左侧手柄调整岛上顺序。关闭后暂停后台运行，保留已有数据。选择「关闭并隐藏」可从设置左栏收起入口，合并入口需隐藏组内所有功能。", "Drag the handles to reorder pages. Turning a feature off pauses it and keeps its data. To hide a group from the sidebar, hide all its features."));
+                            let descriptions=[crate::tr!("播放控制与同步歌词", "Playback controls and synced lyrics"),crate::tr!("番茄钟与休息计时", "Pomodoro and break timers"),crate::tr!("喝水与久坐提醒", "Hydration and stand-up alerts"),crate::tr!("临时收纳文件位置", "Temporarily hold files"),crate::tr!("任务清单与到期提醒", "Task lists and due alerts"),crate::tr!("邮件摘要与验证码", "Mail summaries and verification codes"),crate::tr!("Agent 剩余额度和账号切换", "Remaining AI usage and account switching"),crate::tr!("月历、邮件邀请与工作日程", "Calendar, email invitations, and work events"),crate::tr!("当地天气与七日预报", "Local weather and a seven-day forecast"),crate::tr!("处理器、显卡、内存、网络与磁盘", "CPU, GPU, memory, network, and disk"),crate::tr!("蓝牙设备连接状态与多来源电量", "Bluetooth connection status and battery levels"),crate::tr!("图片处理、后台任务与系统控制", "Image tools, background tasks, and system controls")];
+                            settings_hint(ui,crate::tr!("拖动左侧手柄或点击上下箭头调整岛上顺序。关闭后暂停后台运行，保留已有数据。选择「关闭并隐藏」可从设置左栏收起入口，合并入口需隐藏组内所有功能。", "Drag the handles or use the arrows to reorder pages. Turning a feature off pauses it and keeps its data. To hide a group from the sidebar, hide all its features."));
                             use crate::model::OrderedPage;
                             #[derive(Clone)]
                             struct PageDrag(egui::Id);
@@ -2452,7 +2184,7 @@ impl App {
                             let saved_plugins = self.settings.plugin_page_order.clone();
                             let mut order: Vec<_> = crate::model::ordered_pages(&builtin, &saved_plugins, plugins.iter().map(String::as_str)).collect();
                             let rows: Vec<_> = order.iter().copied().enumerate().filter(|(_, page)| match page {
-                                OrderedPage::Builtin(_) => true,
+                                OrderedPage::Builtin(page) => crate::app::page_available(*page),
                                 OrderedPage::Plugin(id) => plugins.iter().any(|installed| installed == id),
                             }).collect();
                             let drag_index = |payload: &PageDrag| rows.iter().find_map(|(index, page)| {
@@ -2470,6 +2202,15 @@ impl App {
                                         ui.painter().circle_filled(rect.center()+egui::vec2(x,y),1.4,settings_color(ctx,Color32::from_gray(155),Color32::from_gray(100)));
                                     }}
                                     handle.on_hover_cursor(egui::CursorIcon::Grab).dnd_set_drag_payload(PageDrag(egui::Id::new(page)));
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 0.0;
+                                        if ui.add_enabled(row_index > 0, egui::Button::new("↑").small().frame(false)).on_hover_text(crate::tr!("上移", "Move Up")).clicked() {
+                                            movement = Some((index, rows[row_index-1].0));
+                                        }
+                                        if ui.add_enabled(row_index + 1 < rows.len(), egui::Button::new("↓").small().frame(false)).on_hover_text(crate::tr!("下移", "Move Down")).clicked() {
+                                            movement = Some((index, rows[row_index+1].0));
+                                        }
+                                    });
                                     match page {
                                         OrderedPage::Builtin(page) => {
                                             let mut visible=self.settings.visible_pages[page];
@@ -2602,7 +2343,7 @@ impl App {
                             setting_row(ui,crate::tr!("开机启动", "Start with Windows"),hint,&mut a);
                             if a!=enabled{self.pending.push(Cmd::SetAutostart(a));}
                             ui.separator();
-                            setting_row(ui,crate::tr!("全屏时隐藏", "Hide in Full Screen"),crate::tr!("全屏隐藏岛仔，健康提醒静默保留", "Hide Daozai during full-screen activity. Health alerts stay quiet."),&mut self.settings.hide_fullscreen);
+                            setting_row(ui,crate::tr!("全屏时隐藏", "Hide in Full Screen"),crate::tr!("全屏时自动隐藏岛仔", "Hide Daozai during full-screen activity."),&mut self.settings.hide_fullscreen);
                             ui.separator();
                             #[cfg(windows)]
                             let supported = crate::native::Window::capture_exclusion_supported();
@@ -2661,6 +2402,32 @@ impl App {
                                 settings_control_row_right(ui,crate::tr!("皮肤", "Skin"),|ui|{settings_segmented(ui,&mut self.settings.skin,&skins,64.0);});
                             }
                             settings_hint(ui,self.effective_skin().description());
+                            settings_control_row_right(ui,crate::tr!("页面颜色", "Page Color"),|ui|{
+                                let mut color=self.settings.page_color.unwrap_or_else(||{
+                                    let fill=self.preview_fill();let [r,g,b,_]=fill.to_srgba_unmultiplied();[r,g,b]
+                                });
+                                let changed=ui.color_edit_button_srgb(&mut color).changed();
+                                if changed {self.settings.page_color=Some(color);ctx.request_repaint();}
+                            });
+                            settings_control_row_right(ui,crate::tr!("强调颜色", "Accent Color"),|ui|{
+                                let mut color=self.settings.accent_color.unwrap_or([10,132,255]);
+                                if ui.color_edit_button_srgb(&mut color).changed(){self.settings.accent_color=Some(color);ctx.request_repaint();}
+                            });
+                            if self.effective_skin().is_glass() {
+                                settings_control_row_right(ui,crate::tr!("不透明度", "Opacity"),|ui|{
+                                    ui.spacing_mut().slider_width=140.0;
+                                    ui.add(egui::Slider::new(&mut self.settings.glass_opacity,10..=95).suffix("%"));
+                                });
+                                settings_hint(ui,crate::tr!("默认半透明磨砂玻璃；文字不清晰时会自动加深底色。", "Translucent frosted glass by default. The background adjusts to keep text readable."));
+                            }
+                            if ui.button(crate::tr!("恢复默认外观", "Reset Appearance")).clicked(){
+                                self.settings.skin=Skin::GlassDark;self.settings.glass_blur=true;
+                                self.settings.page_color=None;self.settings.accent_color=None;self.settings.glass_opacity=55;
+                                #[cfg(feature="sdk-js")]
+                                let _=self.plugins.select_appearance(crate::sdk_spike::local::appearance_assets::Kind::Skin,None);
+                                ctx.request_repaint();
+                            }
+
                             if self.effective_skin().is_glass() {
                                 let mut blur=self.settings.glass_blur;
                                 setting_row(ui,crate::tr!("背景模糊", "Background Blur"),crate::tr!("需开启系统“透明效果”；关闭后改为烟熏半透明", "Requires Windows transparency effects. When off, the background is translucent."),&mut blur);
@@ -2804,68 +2571,6 @@ impl App {
                             });
                         });
                     }
-                    2=>{
-                        let on=self.settings_feature_header(ui,crate::app::FOCUS_PAGE,crate::tr!("番茄钟与休息计时", "Pomodoro and break timers"),|_,_|{});
-                        ui.add_enabled_ui(on,|ui|{
-                            settings_card(ui,|ui|{
-                                setting_number(ui,crate::tr!("专注", "Focus"),&mut self.settings.focus_minutes,1,180,crate::tr!(" 分钟", " min"),1.0);
-                                ui.separator();
-                                setting_number(ui,crate::tr!("休息", "Break"),&mut self.settings.rest_minutes,1,60,crate::tr!(" 分钟", " min"),1.0);
-                                settings_hint(ui,crate::tr!("调整后从下一阶段开始生效。", "Changes apply to the next phase."));
-                            });
-                        });
-                        ui.add_space(12.0);
-                        let on=self.settings_feature_header(ui,crate::app::WATER_PAGE,crate::tr!("喝水与久坐提醒", "Hydration and stand-up alerts"),|_,_|{});
-                        ui.add_enabled_ui(on,|ui|{
-                            settings_card(ui,|ui|{
-                                // 喝水：开关一行，数量与间隔紧随其后。
-                                let old_remind=self.water.remind;
-                                setting_row(ui,crate::tr!("喝水提醒", "Hydration Alerts"),crate::tr!("确认或喝水后重新计时；达标后停止提醒", "Dismiss or log a drink to reset the timer. Alerts stop once you reach your goal."),&mut self.water.remind);
-                                if self.water.remind!=old_remind{self.water.save();self.confirm_health_reminder(HealthReminder::Water);}
-                                ui.add_enabled_ui(self.water.remind,|ui|{
-                                    setting_number(ui,crate::tr!("提醒间隔", "Interval"),&mut self.settings.water_minutes,5,180,crate::tr!(" 分钟", " min"),1.0);
-                                    setting_number(ui,crate::tr!("每次记录", "Serving Size"),&mut self.settings.serving_ml,50,1000," ml",25.0);
-                                    if setting_number(ui,crate::tr!("每日目标", "Daily Goal"),&mut self.water.goal_ml,500,6000," ml",50.0){self.water.save();}
-                                });
-                                ui.separator();
-                                let old_sit=self.settings.sit_remind;
-                                setting_row(ui,crate::tr!("久坐提醒", "Stand-up Alerts"),crate::tr!("确认提醒或点「起身了」后重新计时", "Dismiss the alert or select Stood Up to reset the timer"),&mut self.settings.sit_remind);
-                                if self.settings.sit_remind!=old_sit {self.confirm_health_reminder(HealthReminder::Sit);}
-                                ui.add_enabled_ui(self.settings.sit_remind,|ui|{
-                                    setting_number(ui,crate::tr!("久坐时长", "Sitting Limit"),&mut self.settings.sit_minutes,15,180,crate::tr!(" 分钟", " min"),1.0);
-                                });
-                                ui.separator();
-                                // 提醒时段与午休对喝水和久坐都生效。
-                                // 喝水和久坐提醒都关掉时，时段和午休不起作用，一起置灰。
-                                let any_reminder=self.water.remind||self.settings.sit_remind;
-                                ui.add_enabled_ui(any_reminder,|ui|{
-                                    settings_control_row(ui,crate::tr!("提醒时段", "Alert Hours"),80.0,|ui|{
-                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                                            // 区域宽度正好等于两个加减器加「至」，靠右放置后与上面单个加减器的右边缘对齐。
-                                            ui.allocate_ui_with_layout(egui::vec2(TIME_RANGE_HOURS_W,30.0),egui::Layout::left_to_right(egui::Align::Center),|ui|{
-                                                number_stepper(ui,&mut self.settings.water_start,0,23,crate::tr!(" 时", ":00"),1,48.0);
-                                                ui.label(crate::tr!("至", "to"));
-                                                number_stepper(ui,&mut self.settings.water_end,0,24,crate::tr!(" 时", ":00"),1,48.0);
-                                            });
-                                        }).response
-                                    });
-                                    setting_row(ui,crate::tr!("午休不提醒", "Pause at Lunch"),crate::tr!("午休时间内喝水和久坐都不弹提醒", "Pause hydration and stand-up alerts during lunch"),&mut self.settings.lunch_rest);
-                                    if self.settings.lunch_rest {
-                                        settings_control_row(ui,crate::tr!("午休时间", "Lunch Break"),80.0,|ui|{
-                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                                                ui.allocate_ui_with_layout(egui::vec2(TIME_RANGE_CLOCK_W,30.0),egui::Layout::left_to_right(egui::Align::Center),|ui|{
-                                                    time_stepper(ui,&mut self.settings.lunch_start,"lunch-start");
-                                                    ui.label(crate::tr!("至", "to"));
-                                                    time_stepper(ui,&mut self.settings.lunch_end,"lunch-end");
-                                                });
-                                            }).response
-                                        });
-                                    }
-                                    settings_hint(ui,crate::tr!("提醒时段和午休对喝水、久坐都生效；专注计时进行中不打扰，结束后再提醒。", "Alert hours and lunch breaks apply to both hydration and stand-up alerts. Alerts pause during focus sessions."));
-                                });
-                            });
-                        });
-                    }
                     4=>{
                         let on=self.settings_feature_header(ui,crate::app::TODO_PAGE,crate::tr!("任务清单与到期提醒", "Task lists and due alerts"),|_,_|{});
                         let _=on;
@@ -2888,7 +2593,7 @@ impl App {
                         };
                         settings_label(ui,crate::tr!("提醒", "Alerts"));
                         settings_card(ui,|ui|{
-                            setting_row(ui,crate::tr!("提醒总开关", "Enable Alerts"),crate::tr!("关闭后饮水、专注、待办及聊天软件提醒都不显示", "Show alerts for hydration, focus, tasks, and chat apps"),&mut self.settings.notifications);
+                            setting_row(ui,crate::tr!("提醒总开关", "Enable Alerts"),crate::tr!("关闭后待办、日程及聊天软件提醒都不显示", "Show alerts for tasks, calendar, and chat apps"),&mut self.settings.notifications);
                             // 提醒方式由系统通知和提示音两个设置共同决定。
                             ui.separator();
                             ui.add_enabled_ui(self.settings.notifications,|ui|{
@@ -3379,8 +3084,6 @@ impl App {
                                 ui.hyperlink_to("CC BY 4.0", "https://creativecommons.org/licenses/by/4.0/");
                             });
                         });
-                        settings_label(ui,crate::tr!("支持作者", "Support the Developer"));
-                        settings_card(ui,|ui|support_author(ui,&mut self.supporters));
                     }
                     }
                 });
@@ -3390,45 +3093,11 @@ impl App {
                 }
             });
             self.avoidance.dialog(ctx,&mut self.settings);
-            if before!=format!("{:?}",self.settings){self.settings.save();}
+            if before!=format!("{:?}",self.settings){self.settings.save();ctx.request_repaint_of(egui::ViewportId::ROOT);}
             ctx.set_style(original_style);
         });
-        if !self.settings_open && self.window_layout().close(){release_support_images(ctx);}
+        if !self.settings_open { self.window_layout().close(); }
         if self.settings_open&&self.module_on(crate::app::WEATHER_PAGE) {self.weather_tutorial_ui(ctx);}
         else {self.weather_source.close();}
     }
-}
-
-/// 收款码只在「支持作者」卡片展开时占用贴图；收起卡片或关闭设置窗口即释放。
-fn release_support_codes(ctx:&egui::Context){
-    ctx.data_mut(|data|for i in 0..2usize {data.remove::<egui::TextureHandle>(egui::Id::new(("support-author-qr",i)));});
-}
-
-/// 从原图裁出二维码区域 `[x, y, 边长]` 并缩放到 `pixels` 见方。
-fn support_code_image(bytes:&[u8],crop:[f32;3],pixels:u32)->egui::ColorImage {
-    let image=image::load_from_memory(bytes).expect("内置收款码图片有效");
-    let side=(crop[2] as u32).min(image.width().saturating_sub(crop[0] as u32)).min(image.height().saturating_sub(crop[1] as u32));
-    let code=image.crop_imm(crop[0] as u32,crop[1] as u32,side,side).resize_exact(pixels,pixels,image::imageops::FilterType::Lanczos3).to_rgba8();
-    egui::ColorImage::from_rgba_unmultiplied([pixels as usize,pixels as usize],code.as_raw())
-}
-
-#[test]
-fn support_codes_are_cropped_small_and_released_when_hidden(){
-    for (bytes,crop) in [(include_bytes!("../assets/support/support-wechat-original.jpg").as_slice(),[330.0,370.0,600.0]),(include_bytes!("../assets/support/support-alipay-original.jpg").as_slice(),[200.0,660.0,860.0])] {
-        let image=support_code_image(bytes,crop,360);
-        assert_eq!(image.size,[360,360]);
-        assert!(image.pixels.len()*4<=600*1024,"每张收款码贴图应小于 0.6MB");
-        // 裁剪结果应是二维码本身：同时含有大量深色与浅色像素。
-        let dark=image.pixels.iter().filter(|p|p.r()<80).count() as f32/image.pixels.len() as f32;
-        assert!((0.2..0.8).contains(&dark),"裁剪区域不像二维码：深色占比 {dark}");
-    }
-    let ctx=egui::Context::default();
-    let _=ctx.run(Default::default(),|ctx|{
-        let texture=ctx.load_texture("qr",egui::ColorImage::new([4,4],Color32::WHITE),Default::default());
-        ctx.data_mut(|data|data.insert_temp(egui::Id::new(("support-author-qr",0usize)),texture));
-    });
-    assert_eq!(ctx.tex_manager().read().allocated().filter(|(_,meta)|meta.name=="qr").count(),1);
-    release_support_codes(&ctx);
-    let _=ctx.run(Default::default(),|_|{});
-    assert_eq!(ctx.tex_manager().read().allocated().filter(|(_,meta)|meta.name=="qr").count(),0,"收起后应释放收款码贴图");
 }

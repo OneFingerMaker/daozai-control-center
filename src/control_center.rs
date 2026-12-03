@@ -1,4 +1,4 @@
-//! 控制中心复用现有面板与导航，不改变原页面编号、排序或插件身份。
+//! 工作台与控制中心共用一个可排序页面，系统工具各自保留原有入口。
 use crate::system_controls::{self as sys, Action, View};
 use crate::{
     app::{App, Cmd, Env},
@@ -11,11 +11,25 @@ use eframe::egui::{self, Color32};
 pub(crate) const HEIGHT: f32 = 350.0;
 const TRACK_X: f32 = 87.0;
 const TRACK_W: f32 = 239.0;
+pub(crate) const WORKBENCH_VOLUME_OFFSET: f32 = 172.0;
 
 pub(crate) fn owns_scroll(view: View, p: egui::Pos2) -> bool {
-    view != View::Home
-        || egui::Rect::from_min_max(egui::pos2(87.0, 65.0), egui::pos2(326.0, 93.0)).contains(p)
-        || egui::Rect::from_min_max(egui::pos2(43.0, 170.0), egui::pos2(376.0, 231.0)).contains(p)
+    let volume_track = |offset_y| {
+        egui::Rect::from_min_size(
+            egui::pos2(TRACK_X, 65.0 + offset_y),
+            egui::vec2(TRACK_W, 28.0),
+        )
+        .contains(p)
+    };
+    match view {
+        View::Home => {
+            volume_track(0.0)
+                || egui::Rect::from_min_max(egui::pos2(43.0, 170.0), egui::pos2(376.0, 231.0))
+                    .contains(p)
+        }
+        View::Workbench => volume_track(WORKBENCH_VOLUME_OFFSET),
+        _ => true,
+    }
 }
 pub(crate) fn button(
     c: &Card,
@@ -126,7 +140,12 @@ impl App {
             ) {
                 self.settings.frame_rate = rate;
                 self.settings.save();
-                self.say(format!("{} {} {}", crate::tr!("已保存", "Saved"), rate.fps(), crate::tr!("帧", "FPS")));
+                self.say(format!(
+                    "{} {} {}",
+                    crate::tr!("已保存", "Saved"),
+                    rate.fps(),
+                    crate::tr!("帧", "FPS")
+                ));
             }
         }
         line(
@@ -445,7 +464,11 @@ impl App {
                 cmds.push(Cmd::ToggleMute);
             }
             let track = c.hit_drag(
-                TRACK_X, 65.0 + offset_y, TRACK_W, 28.0, "control-center-volume",
+                TRACK_X,
+                65.0 + offset_y,
+                TRACK_W,
+                28.0,
+                "control-center-volume",
             );
             let requested = if c.live && (track.clicked() || track.dragged()) {
                 track.interact_pointer_pos().map(|p| {
@@ -517,10 +540,10 @@ impl App {
             View::Interaction => crate::tr!("灵动交互", "Island interaction"),
             View::Market => crate::tr!("自选行情", "Market watch"),
             View::Subtitles => crate::tr!("实时日语字幕", "Live Japanese subtitles"),
-            View::Home => crate::tr!("控制中心", "Control Center"),
+            View::Home => crate::tr!("系统控制", "System controls"),
             View::Displays => crate::tr!("屏幕亮度", "Display brightness"),
             View::Wifi => "Wi-Fi",
-            View::Memory => crate::tr!("内存清理", "Memory cleanup"),
+            View::Memory => crate::tr!("内存优化", "Memory"),
             View::SystemMemory => crate::tr!("系统级清理", "System trim"),
             View::CaptureTools => crate::tr!("截图与录屏", "Capture tools"),
             View::FrameRate => crate::tr!("帧率设置", "Frame rate"),
@@ -528,48 +551,78 @@ impl App {
             View::Images => crate::tr!("图片与任务", "Images & tasks"),
         };
         c.text(38.0, 25.0, title, 18.0, W::Bold, theme::WHITE, H::Left);
+        if matches!(view, View::Workbench | View::Home) {
+            if let Some(header) = c.edge_control(380.0, 4.0, 28.0, 28.0) {
+                let settings = header
+                    .hit(380.0, 4.0, 28.0, 28.0, "page-settings")
+                    .on_hover_text(crate::tr!("工作台设置", "Workbench settings"));
+                paint::gear(&header.scaled(394.0, 18.0, 0.8), 394.0, 18.0, theme::GRAY);
+                if header.live && settings.clicked() {
+                    self.settings_tab = crate::extras::SETTINGS_TAB_CONTROL_CENTER;
+                    self.open_settings();
+                }
+            }
+        }
         let back = c
             .hit(9.0, 6.0, 26.0, 25.0, "control-center-back")
-            .on_hover_text(if view == View::Images && self.image_tools.return_view == View::Home {
-                crate::tr!("返回控制中心", "Back to Control Center")
-            } else if view == View::Extras && self.workbench_return || view == View::Images || view == View::Home && self.workbench_return {
-                crate::tr!("返回工作台", "Back to Workbench")
-            } else if matches!(view,View::Market|View::Interaction|View::Subtitles) {
-                crate::tr!("返回更多功能", "Back to more tools")
-            } else if view == View::Home || view == View::Workbench {
-                crate::tr!("返回原页面", "Back to previous page")
-            } else if view == View::SystemMemory {
-                crate::tr!("返回内存清理", "Back to memory cleanup")
-            } else { crate::tr!("返回控制中心", "Back to Control Center") });
+            .on_hover_text(
+                if view == View::Images && self.image_tools.return_view == View::Home {
+                    crate::tr!("返回系统控制", "Back to system controls")
+                } else if view == View::Extras && self.workbench_return
+                    || view == View::Images
+                    || view == View::Home && self.workbench_return
+                {
+                    crate::tr!("返回工作台", "Back to Workbench")
+                } else if matches!(view, View::Market | View::Interaction | View::Subtitles) {
+                    crate::tr!("返回更多功能", "Back to more tools")
+                } else if view == View::Home || view == View::Workbench {
+                    crate::tr!("返回原页面", "Back to previous page")
+                } else if view == View::SystemMemory {
+                    crate::tr!("返回内存优化", "Back to memory optimization")
+                } else {
+                    crate::tr!("返回系统控制", "Back to system controls")
+                },
+            );
         paint::chevron(c, 21.0, 18.0, -1.0, 0.0, 0.0);
         if c.live && back.clicked() {
+            if view == View::Workbench || (view == View::Home && !self.workbench_return) {
+                self.leave_control_center();
+                return;
+            }
             self.controls.show(if view == View::Images {
                 self.image_tools.return_view
-            } else if matches!(view,View::Market|View::Interaction|View::Subtitles) {
+            } else if matches!(view, View::Market | View::Interaction | View::Subtitles) {
                 View::Extras
-            } else if self.workbench_return && matches!(view,View::Home|View::Extras) {
+            } else if self.workbench_return && matches!(view, View::Home | View::Extras) {
                 View::Workbench
             } else if view == View::SystemMemory {
                 View::Memory
             } else {
                 View::Home
             });
-            if view == View::Workbench || (view == View::Home && !self.workbench_return) {
-                self.control_center_open = false;
-                self.workbench_return = false;
-            }
             return;
         }
-        if matches!(view,View::Home|View::Workbench) && button(c,if view==View::Home{245.0}else{315.0},6.0,61.0,"更多功能","island-extras-entry",true) {
-            self.controls.show(View::Extras);return;
+        if matches!(view, View::Home | View::Workbench)
+            && button(
+                c,
+                if view == View::Home { 245.0 } else { 315.0 },
+                6.0,
+                61.0,
+                "更多功能",
+                "island-extras-entry",
+                true,
+            )
+        {
+            self.controls.show(View::Extras);
+            return;
         }
         if view != View::Home {
             match view {
                 View::Workbench => self.draw_workbench(c, env, cmds),
                 View::Extras => self.draw_island_extras(c),
                 View::Interaction => self.draw_island_interaction(c),
-                View::Market => self.draw_market_watch(c,cmds),
-                View::Subtitles => self.draw_live_subtitles(c,cmds),
+                View::Market => self.draw_market_watch(c, cmds),
+                View::Subtitles => self.draw_live_subtitles(c, cmds),
                 View::Displays => self.control_displays(c, cmds),
                 View::Wifi => self.control_wifi(c, cmds),
                 View::Memory => self.control_memory(c, cmds),
@@ -663,7 +716,15 @@ impl App {
         ) {
             self.controls.show(View::Displays);
         }
-        if button(c, 284.0, 169.0, 92.0, crate::tr!("图片任务", "Images"), "control-image-tools", true) {
+        if button(
+            c,
+            284.0,
+            169.0,
+            92.0,
+            crate::tr!("图片任务", "Images"),
+            "control-image-tools",
+            true,
+        ) {
             self.show_image_tools();
         }
         self.control_brightness(c, 197.0, cmds);
@@ -672,7 +733,7 @@ impl App {
             (
                 214.0,
                 View::Memory,
-                crate::tr!("内存清理", "Memory cleanup"),
+                crate::tr!("内存优化", "Memory optimization"),
                 "control-center-memory",
             ),
         ] {
@@ -1233,46 +1294,194 @@ impl App {
             ),
             theme::GRAY,
         );
-        if button(
-            c,
-            43.0,
-            65.0,
-            245.0,
-            crate::tr!("一键整理当前用户进程", "Trim your accessible processes"),
-            "control-memory-trim-all",
-            !s.busy[2] && !s.memory.processes.is_empty(),
-        ) {
-            cmds.push(Cmd::Control(Action::Trim(
-                s.memory
-                    .processes
-                    .iter()
-                    .map(|p| p.target.clone())
-                    .collect(),
-            )));
+        for (x, width, processes, label, id) in [
+            (
+                43.0,
+                80.0,
+                false,
+                crate::tr!("系统优化", "System"),
+                "control-memory-system-tab",
+            ),
+            (
+                130.0,
+                82.0,
+                true,
+                crate::tr!("进程整理", "Processes"),
+                "control-memory-processes",
+            ),
+        ] {
+            if button(c, x, 65.0, width, label, id, true) {
+                self.controls.memory_processes = processes;
+            }
+            if self.controls.memory_processes == processes {
+                c.fill(x + 10.0, 88.0, width - 20.0, 2.0, 1.0, theme::CYAN);
+            }
         }
         if button(
             c,
-            296.0,
+            219.0,
             65.0,
-            80.0,
+            87.0,
+            crate::tr!("高级清理", "Advanced"),
+            "control-memory-system",
+            !self.controls.busy[2],
+        ) {
+            self.controls.show(View::SystemMemory);
+            return;
+        }
+        if button(
+            c,
+            313.0,
+            65.0,
+            63.0,
             crate::tr!("刷新", "Refresh"),
             "control-memory-refresh",
-            !s.busy[2],
+            !self.controls.busy[2],
         ) {
             cmds.push(Cmd::Control(Action::Memory));
         }
-        let max = s.memory.processes.len().saturating_sub(5);
+        if self.controls.memory_processes {
+            self.control_memory_processes(c, cmds);
+        } else {
+            self.control_memory_optimization(c, cmds);
+        }
+    }
+
+    fn control_memory_optimization(&mut self, c: &Card, cmds: &mut Vec<Cmd>) {
+        let s = &mut self.controls;
+        for (i, region) in sys::MemoryRegion::ALL.into_iter().enumerate() {
+            let selected = match region {
+                sys::MemoryRegion::WorkingSets => &mut s.optimize_options.working_sets,
+                sys::MemoryRegion::FileCache => &mut s.optimize_options.file_cache,
+                sys::MemoryRegion::LowPriorityStandby => {
+                    &mut s.optimize_options.low_priority_standby
+                }
+            };
+            let y = 98.0 + i as f32 * 36.0;
+            let response = c
+                .hit(43.0, y, 333.0, 34.0, ("control-memory-region", i))
+                .on_hover_text(region.description());
+            c.text(
+                43.0,
+                y + 16.0,
+                if *selected { "☑" } else { "□" },
+                12.0,
+                W::Regular,
+                if *selected { theme::CYAN } else { theme::GRAY },
+                H::Left,
+            );
+            c.text(
+                63.0,
+                y + 16.0,
+                region.title(),
+                11.5,
+                W::Semibold,
+                theme::WHITE,
+                H::Left,
+            );
+            c.text(
+                63.0,
+                y + 30.0,
+                &c.fit(region.description(), 9.5, W::Regular, 313.0),
+                9.5,
+                W::Regular,
+                theme::GRAY,
+                H::Left,
+            );
+            if response.clicked() && c.live && !s.busy[2] {
+                *selected = !*selected;
+            }
+        }
         if button(
             c,
             43.0,
-            225.0,
-            176.0,
-            crate::tr!("系统级清理（管理员）", "System cleanup (admin)"),
-            "control-memory-system",
-            !s.busy[2],
+            211.0,
+            333.0,
+            crate::tr!(
+                "一键优化 · 需要管理员授权",
+                "Optimize · administrator approval"
+            ),
+            "control-memory-optimize",
+            !s.busy[2] && s.optimize_options.mask() != 0,
         ) {
-            self.controls.show(View::SystemMemory);
+            cmds.push(Cmd::Control(Action::Optimize(s.optimize_options)));
         }
+        if let Some(result) = s
+            .optimization
+            .as_ref()
+            .filter(|_| !s.busy[2] && s.errors[2].is_none())
+        {
+            let after = result
+                .after_available
+                .map(sys::mib)
+                .unwrap_or_else(|| crate::tr!("未能测量", "Unavailable").into());
+            let summary = format!(
+                "{} {}/{} · {} {} → {}",
+                crate::tr!("完成", "Completed"),
+                result.succeeded(),
+                result.steps.len(),
+                crate::tr!("可用", "Available"),
+                sys::mib(result.before_available),
+                after
+            );
+            line(
+                c,
+                254.0,
+                &summary,
+                if result.succeeded() == result.steps.len() {
+                    theme::CYAN
+                } else {
+                    theme::RED
+                },
+            );
+            c.hit(43.0, 238.0, 333.0, 20.0, "control-memory-optimize-result")
+                .on_hover_text(format!("{summary}\n{}\n{}", crate::tr!(
+                    "系统可用内存的前后快照；变化也受其他程序影响，内存可能回升。",
+                    "Available-memory snapshots; other programs affect the change and memory can grow again."
+                ), result.note));
+            for (i, step) in result.steps.iter().enumerate() {
+                line(
+                    c,
+                    274.0 + i as f32 * 17.0,
+                    &format!("{} · {}", step.region.title(), step.status.label()),
+                    if step.status == sys::OptimizeStatus::Succeeded {
+                        theme::GRAY
+                    } else {
+                        theme::RED
+                    },
+                );
+            }
+            if !result.note.is_empty() {
+                line(c, 326.0, &result.note, theme::RED);
+            }
+        } else if !s.busy[2] && s.errors[2].is_none() {
+            line(
+                c,
+                261.0,
+                crate::tr!(
+                    "点击后申请管理员权限，仅本次优化使用",
+                    "Requests administrator approval for this operation"
+                ),
+                theme::GRAY,
+            );
+            line(
+                c,
+                281.0,
+                crate::tr!(
+                    "应用可能重新占用内存，不会关闭程序",
+                    "Apps may use memory again; no programs are closed"
+                ),
+                theme::GRAY,
+            );
+        }
+        if s.busy[2] || s.errors[2].is_some() {
+            status(c, s, 2);
+        }
+    }
+
+    fn control_memory_processes(&mut self, c: &Card, cmds: &mut Vec<Cmd>) {
+        let s = &self.controls;
+        let max = s.memory.processes.len().saturating_sub(5);
         self.control_pages(c, 225.0, max);
         for (i, p) in self
             .controls
@@ -1332,13 +1541,31 @@ impl App {
             c,
             43.0,
             256.0,
-            333.0,
+            195.0,
             &label,
             "control-memory-trim",
             !self.controls.busy[2] && !self.controls.selected.is_empty(),
         ) {
             cmds.push(Cmd::Control(Action::Trim(
                 self.controls.selected.iter().cloned().collect(),
+            )));
+        }
+        if button(
+            c,
+            246.0,
+            256.0,
+            130.0,
+            crate::tr!("整理全部进程", "Trim all"),
+            "control-memory-trim-all",
+            !self.controls.busy[2] && !self.controls.memory.processes.is_empty(),
+        ) {
+            cmds.push(Cmd::Control(Action::Trim(
+                self.controls
+                    .memory
+                    .processes
+                    .iter()
+                    .map(|p| p.target.clone())
+                    .collect(),
             )));
         }
         if let Some(r) = self
@@ -1403,33 +1630,20 @@ impl App {
             ),
             theme::GRAY,
         );
-        for (y, selection, label, id) in [
-            (
-                70.0,
-                Selection::Cache,
-                crate::tr!("清理系统文件缓存", "Trim system file cache"),
-                "control-system-cache",
-            ),
-            (
-                105.0,
-                Selection::Standby,
-                crate::tr!("清理待机内存", "Purge standby memory"),
-                "control-system-standby",
-            ),
-            (
-                140.0,
-                Selection::Both,
-                crate::tr!("清理以上两项", "Clean both"),
-                "control-system-both",
-            ),
-        ] {
-            if button(c, 43.0, y, 333.0, label, id, !s.busy[2]) {
-                cmds.push(Cmd::Control(Action::SystemTrim(selection)));
-            }
+        if button(
+            c,
+            43.0,
+            70.0,
+            333.0,
+            crate::tr!("清理全部待机页", "Purge all standby pages"),
+            "control-system-standby",
+            !s.busy[2],
+        ) {
+            cmds.push(Cmd::Control(Action::SystemTrim(Selection::Standby)));
         }
         line(
             c,
-            188.0,
+            119.0,
             crate::tr!(
                 "点击后请求管理员授权，仅执行本次清理",
                 "Click to approve a one-time administrator operation"
@@ -1438,7 +1652,16 @@ impl App {
         );
         line(
             c,
-            205.0,
+            140.0,
+            crate::tr!(
+                "待机内存已计入可用内存，清理后未必增加",
+                "Standby is already available; the value may not rise"
+            ),
+            theme::GRAY,
+        );
+        line(
+            c,
+            161.0,
             crate::tr!(
                 "缓存会重新建立，随后打开应用可能稍慢",
                 "Caches rebuild; the next app access may be slower"
@@ -1447,10 +1670,10 @@ impl App {
         );
         line(
             c,
-            222.0,
+            192.0,
             crate::tr!(
-                "待机内存已计入可用内存，清理后未必增加",
-                "Standby is already available; the value may not rise"
+                "清理文件缓存或低优先级待机页，请返回「系统优化」",
+                "For file cache or low-priority standby, return to System optimization"
             ),
             theme::GRAY,
         );
@@ -1463,6 +1686,9 @@ impl App {
                 (251.0, crate::tr!("系统缓存", "File cache"), report.cache),
                 (269.0, crate::tr!("待机内存", "Standby"), report.standby),
             ] {
+                if outcome == Outcome::Skipped {
+                    continue;
+                }
                 line(
                     c,
                     y,

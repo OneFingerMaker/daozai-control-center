@@ -66,8 +66,12 @@ impl ResidentItem {
         if !order.contains(&IMAGE_TASKS.into()) {
             order.push(IMAGE_TASKS.into());
         }
+        // 旧岛上顺序保存过专注编号。迁移完成后仅保留现有的常驻组件。
+        order.retain(|item| *item != Self::Builtin(FOCUS));
         if order.iter().any(|item| matches!(item, Self::Builtin(slot) if !DEFAULT_ORDER.contains(slot)))
-            || !DEFAULT_ORDER.iter().all(|&slot| order.contains(&slot.into())) {
+            || DEFAULT_ORDER.iter().copied().filter(|&slot| slot != FOCUS)
+                .any(|slot| !order.contains(&slot.into()))
+        {
             return Vec::new();
         }
         order
@@ -262,17 +266,27 @@ impl Motion {
 mod tests {
     #[test]
     fn image_tasks_migrate_old_orders_without_moving_existing_items(){
-        for old in ["7,6,2,0,9,1", "7,6,2,0,5,9,1,10", "7,6,2,0,5,9,1,10,11", "plugin:before,7,6,2,0,5,9,1,10,11,plugin:after"] {
+        for old in [
+            "7,6,2,0,9,1",
+            "7,6,2,0,5,9,1,10",
+            "7,6,2,0,5,9,1,10,11",
+            "1,9,0,5,2,6,10,11",
+            "plugin:before,7,6,2,0,5,9,1,10,11,plugin:after",
+        ] {
             let migrated=ResidentItem::parse_order(old);
             assert_eq!(migrated.last(),Some(&IMAGE_TASKS.into()));
-            let old_items:Vec<_>=old.split(',').map(|key|if let Some(id)=key.strip_prefix("plugin:") {ResidentItem::Plugin(id.into())} else {ResidentItem::Builtin(key.parse().unwrap())}).collect();
+            let old_items:Vec<_>=old.split(',').filter(|&key| key != "7").map(|key|if let Some(id)=key.strip_prefix("plugin:") {ResidentItem::Plugin(id.into())} else {ResidentItem::Builtin(key.parse().unwrap())}).collect();
             let preserved:Vec<_>=migrated.iter().filter(|item|old_items.contains(item)).cloned().collect();
             assert_eq!(preserved,old_items);
             let encoded=migrated.iter().map(ResidentItem::key).collect::<Vec<_>>().join(",");
             assert_eq!(ResidentItem::parse_order(&encoded),migrated);
         }
-        let current="12,7,6,2,0,5,9,1,10,11,plugin:after";
-        assert_eq!(ResidentItem::parse_order(current).iter().map(ResidentItem::key).collect::<Vec<_>>().join(","),current);
+        let current = "12,6,2,0,5,9,1,10,11,plugin:after";
+        let previous = "12,7,6,2,0,5,9,1,10,11,plugin:after";
+        for saved in [current, previous] {
+            let normalized = ResidentItem::parse_order(saved);
+            assert_eq!(normalized.iter().map(ResidentItem::key).collect::<Vec<_>>().join(","), current);
+        }
         for invalid in ["0,0,1,2,5,6,7,9,10,11", "0,1,2", "0,1,2,5,6,7,9,10,99", "12,12,0,1,2,5,6,7,9,10,11"] {
             assert!(ResidentItem::parse_order(invalid).is_empty());
         }

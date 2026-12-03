@@ -157,15 +157,25 @@ pub(crate) fn replace_file(tmp:&Path,path:&Path)->std::io::Result<()> {
     result
 }
 
+pub(crate) fn parse_color(value: &str) -> Option<[u8; 3]> {
+    let hex = value.strip_prefix('#')?;
+    if hex.len() != 6 || !hex.is_ascii() { return None; }
+    Some([u8::from_str_radix(&hex[0..2],16).ok()?, u8::from_str_radix(&hex[2..4],16).ok()?, u8::from_str_radix(&hex[4..6],16).ok()?])
+}
+
+fn format_color(value: Option<[u8; 3]>) -> String {
+    value.map(|[r,g,b]| format!("#{r:02X}{g:02X}{b:02X}")).unwrap_or_default()
+}
+
 /// 岛体配色皮肤（与形状独立，可任意组合）。
 /// - 经典：纯黑；奶油：暖白底深棕字、橙色强调（参考 Oyen）；
 /// - 毛玻璃·浅 / 毛玻璃·深：系统实时模糊 + 浅色或深色玻璃。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Skin {
-    #[default]
     Classic,
     Cream,
     GlassLight,
+    #[default]
     GlassDark,
     Fluid,
 }
@@ -176,7 +186,7 @@ impl Skin {
         match self { Self::Classic => "classic", Self::Fluid => "fluid", Self::Cream => "cream", Self::GlassLight => "glass_light", Self::GlassDark => "glass" }
     }
     pub fn parse(value: &str) -> Self {
-        match value { "fluid" => Self::Fluid, "cream" => Self::Cream, "glass_light" => Self::GlassLight, "glass" | "glass_dark" => Self::GlassDark, _ => Self::Classic }
+        match value { "fluid" => Self::Fluid, "cream" => Self::Cream, "glass_light" => Self::GlassLight, "glass" | "glass_dark" => Self::GlassDark, "classic" => Self::Classic, _ => Self::default() }
     }
     pub fn label(self) -> &'static str {
         match self { Self::Classic => crate::tr!("经典", "Classic"), Self::Fluid => crate::tr!("悬浮云", "Floating Cloud"), Self::Cream => crate::tr!("奶油", "Cream"), Self::GlassLight => crate::tr!("毛玻璃·浅", "Frosted Light"), Self::GlassDark => crate::tr!("毛玻璃·深", "Frosted Dark") }
@@ -339,6 +349,9 @@ pub struct Settings {
     pub skin: Skin,
     pub island_shape: IslandShape,
     pub glass_blur: bool,
+    pub page_color: Option<[u8; 3]>,
+    pub accent_color: Option<[u8; 3]>,
+    pub glass_opacity: u8,
     pub island_size: u32,
     pub island_offset: i32,
     /// OLED 像素偏移：岛体收起静止时沿停靠边缓慢移动几个像素，减轻 OLED 静态显示留下的痕迹。
@@ -352,9 +365,9 @@ pub struct Settings {
     pub browser_minimal: bool,
     pub avoid_browsers: bool,
     pub avoid_apps: Vec<(String,String)>,
-    pub visible_pages: [bool; 11],
-    pub hidden_settings_pages: [bool; 11],
-    pub page_order: [usize; 11],
+    pub visible_pages: [bool; 12],
+    pub hidden_settings_pages: [bool; 12],
+    pub page_order: [usize; 12],
     // 以插件 ID 保存位置。数字表示该插件前面的内置页面数量。
     pub(crate) plugin_page_order: Vec<(String, usize)>,
     pub show_page_shortcuts: bool,
@@ -459,7 +472,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { display_id: String::new(), language: Language::default(), skin: Skin::Classic, island_shape: IslandShape::Notch, glass_blur: true, island_size: 100, island_offset: 0, oled_shift: false, dock: Dock::Top, settings_theme: Default::default(), pet: true, minimal: false, browser_minimal: false, avoid_browsers: true, avoid_apps: Vec::new(), visible_pages: [true,true,true,true,true,true,true,true,true,false,true], hidden_settings_pages: [false; 11], page_order: [0,1,2,3,4,5,6,7,8,9,10], plugin_page_order: Vec::new(), show_page_shortcuts: true, hide_page_arrows: false, show_clock: true, resident_date: ResidentDate::Off, show_battery: true, show_weather: true, show_performance: true, performance_bar: Default::default(), performance_metrics: 7, control_graphs: 0, frame_rate: Default::default(), screenshot_tool: Default::default(), recording_tool: Default::default(), performance_temperature: false, performance_metric_order: Vec::new(), performance_view: Default::default(), clock_12h: false, clock_period: 0, clock_seconds: false, resident_order: Vec::new(), system_hud: true, input_language_hud: true, bluetooth_notifications: true, show_bluetooth:true, bluetooth_pinned:Vec::new(), bluetooth_resident_style:0, bluetooth_resident_custom:false, bluetooth_battery_notifications:true, read_notifications:false, wechat_notifications:false, wecom_notifications:false, feishu_notifications:false, dingtalk_notifications:false, wechat_tray_open:false, wechat_wake_method:Default::default(), wechat_wake_shortcut:String::new(), qq_only:false, notification_preview:false, notifications: true, system_notify: true, sound: false, lyrics_enabled:true, island_lyrics:false, island_lyric_style:true, expanded_lyric_style:true, lyric_delay_ms:-350, hide_fullscreen: true, exclude_from_capture: false, avoid_top_bar: true, top_bar_on_top: false, focus_minutes: 25, rest_minutes: 5, water_minutes: 45, serving_ml: 250, water_start: 9, water_end: 22, sit_remind: true, sit_minutes: 60, lunch_rest: true, lunch_start: 720, lunch_end: 810, mail_enabled: true, mail_sync_operations:false, mail_code_only_notifications: false, mail_code: true, mail_code_popup: false, mail_code_hide_seconds:60, mail_interval: 120, mail_ics: 15, ignored_mail_events: Vec::new(), calendar_prompt: true, calendar_auto_sync: true, clipboard_history: true, weather_city: String::new(), weather_position: None, weather_saved: Vec::new(), render_compat: false, render_compat_reason: String::new() }
+        Self { display_id: String::new(), language: Language::default(), skin: Skin::GlassDark, island_shape: IslandShape::Notch, glass_blur: true, page_color: None, accent_color: None, glass_opacity: 55, island_size: 100, island_offset: 0, oled_shift: false, dock: Dock::Top, settings_theme: Default::default(), pet: true, minimal: false, browser_minimal: false, avoid_browsers: true, avoid_apps: Vec::new(), visible_pages: [true,false,false,true,true,true,true,true,true,false,true,true], hidden_settings_pages: [false,true,true,false,false,false,false,false,false,false,false,false], page_order: [0,1,2,3,4,5,6,7,8,9,10,11], plugin_page_order: Vec::new(), show_page_shortcuts: true, hide_page_arrows: false, show_clock: true, resident_date: ResidentDate::Off, show_battery: true, show_weather: true, show_performance: true, performance_bar: Default::default(), performance_metrics: 7, control_graphs: 0, frame_rate: Default::default(), screenshot_tool: Default::default(), recording_tool: Default::default(), performance_temperature: false, performance_metric_order: Vec::new(), performance_view: Default::default(), clock_12h: false, clock_period: 0, clock_seconds: false, resident_order: Vec::new(), system_hud: true, input_language_hud: true, bluetooth_notifications: true, show_bluetooth:true, bluetooth_pinned:Vec::new(), bluetooth_resident_style:0, bluetooth_resident_custom:false, bluetooth_battery_notifications:true, read_notifications:false, wechat_notifications:false, wecom_notifications:false, feishu_notifications:false, dingtalk_notifications:false, wechat_tray_open:false, wechat_wake_method:Default::default(), wechat_wake_shortcut:String::new(), qq_only:false, notification_preview:false, notifications: true, system_notify: true, sound: false, lyrics_enabled:true, island_lyrics:false, island_lyric_style:true, expanded_lyric_style:true, lyric_delay_ms:-350, hide_fullscreen: true, exclude_from_capture: false, avoid_top_bar: true, top_bar_on_top: false, focus_minutes: 25, rest_minutes: 5, water_minutes: 45, serving_ml: 250, water_start: 9, water_end: 22, sit_remind: true, sit_minutes: 60, lunch_rest: true, lunch_start: 720, lunch_end: 810, mail_enabled: true, mail_sync_operations:false, mail_code_only_notifications: false, mail_code: true, mail_code_popup: false, mail_code_hide_seconds:60, mail_interval: 120, mail_ics: 15, ignored_mail_events: Vec::new(), calendar_prompt: true, calendar_auto_sync: true, clipboard_history: true, weather_city: String::new(), weather_position: None, weather_saved: Vec::new(), render_compat: false, render_compat_reason: String::new() }
     }
 }
 
@@ -523,6 +536,9 @@ impl Settings {
                 "island_shape" => s.island_shape = IslandShape::parse(&v),
                 "dock" => s.dock = Dock::parse(&v),
                 "glass_blur" => s.glass_blur = v != "0",
+                "page_color" => s.page_color = parse_color(&v),
+                "accent_color" => s.accent_color = parse_color(&v),
+                "glass_opacity" => s.glass_opacity = v.parse::<u8>().unwrap_or(55).clamp(10, 95),
                 "island_size" => s.island_size = island_size_value(v.parse::<u32>().unwrap_or(100)),
                 "island_offset" => s.island_offset = v.parse::<i32>().unwrap_or(0).clamp(-ISLAND_OFFSET_MAX, ISLAND_OFFSET_MAX),
                 "oled_shift" => s.oled_shift = v != "0",
@@ -576,7 +592,7 @@ impl Settings {
                         .collect();
                 }
                 "performance_view" => s.performance_view = crate::performance::View::parse(&v),
-                "visible_pages" if (6..=11).contains(&v.len()) && v.bytes().all(|b| b==b'0' || b==b'1') => {
+                "visible_pages" if (6..=s.visible_pages.len()).contains(&v.len()) && v.bytes().all(|b| b==b'0' || b==b'1') => {
                     for (enabled,value) in s.visible_pages.iter_mut().zip(v.bytes()) { *enabled=value==b'1'; }
                     for enabled in s.visible_pages[..9].iter_mut().skip(v.len()){*enabled=v.bytes().any(|b|b==b'1');}
                 }
@@ -650,6 +666,11 @@ impl Settings {
         }
         s.performance_temperature = performance_temperature
             .unwrap_or(s.performance_metrics & crate::performance::Metric::TEMPERATURE_MASK != 0);
+        // 保留旧编号，避免旧设置和插件入口指向其他功能。
+        for page in [crate::app::FOCUS_PAGE, crate::app::WATER_PAGE] {
+            s.visible_pages[page] = false;
+            s.hidden_settings_pages[page] = true;
+        }
         if !s.visible_pages.contains(&true) { s.visible_pages[0]=true; }
         for (hidden,enabled) in s.hidden_settings_pages.iter_mut().zip(s.visible_pages) {
             *hidden &= !enabled;
@@ -669,6 +690,9 @@ impl Settings {
                 ("language".into(),self.language.key().into()),
                 ("display_id".into(),self.display_id.clone()),
                 ("skin".into(),self.skin.key().into()),
+                ("page_color".into(),format_color(self.page_color)),
+                ("accent_color".into(),format_color(self.accent_color)),
+                ("glass_opacity".into(),self.glass_opacity.clamp(10,95).to_string()),
                 ("island_shape".into(),self.island_shape.key().into()),
                 ("dock".into(),self.dock.key().into()),
                 ("glass_blur".into(),(self.glass_blur as u8).to_string()),
@@ -1278,12 +1302,12 @@ mod tests {
         assert_eq!(island_size_value(113), 115);
         assert_eq!(island_size_value(112), 110);
         for skin in Skin::ALL { assert_eq!(Skin::parse(skin.key()), skin); }
-        assert_eq!(Skin::parse("unknown"), Skin::Classic);
+        assert_eq!(Skin::parse("unknown"), Skin::GlassDark);
         assert_eq!(Skin::parse("glass"), Skin::GlassDark, "旧版本保存的毛玻璃即深色毛玻璃");
         for shape in IslandShape::ALL { assert_eq!(IslandShape::parse(shape.key()), shape); }
         assert_eq!(Settings::default().island_shape, IslandShape::Notch);
         let mut s = Settings::default();
-        assert_eq!((s.skin, s.glass_blur, s.island_scale(), s.island_offset_ratio()), (Skin::Classic, true, 1.0, 0.0));
+        assert_eq!((s.skin, s.glass_blur, s.island_scale(), s.island_offset_ratio()), (Skin::GlassDark, true, 1.0, 0.0));
         s.island_size = 125; s.island_offset = -250;
         assert_eq!((s.island_scale(), s.island_offset_ratio()), (1.25, -1.0));
     }

@@ -284,7 +284,6 @@ impl Shell {
         daozai::renderer::set_compat_dx12(cc.wgpu_render_state.as_ref().is_some_and(|state|state.adapter.get_info().backend==eframe::wgpu::Backend::Dx12));
         diagnostics::startup("加载本地配置");
         let mut app = App::new(&cc.egui_ctx, Options::default());
-        app.show_workbench();
         #[cfg(all(windows, feature = "sdk-material"))]
         let material_debug = daozai::material::debug_requested();
         app.render_compat_running=running_compat;
@@ -465,6 +464,7 @@ impl Shell {
             match e {
                 Event::OpenSettings=>self.app.open_settings(),
                 Event::OpenCalendar=>self.app.open_calendar(None),
+                Event::OpenWorkbench => self.app.show_workbench(),
                 Event::TogglePet => {
                     self.app.set_pet(!self.app.settings.pet);
                     self.app.say(if self.app.settings.pet { daozai::tr!("吉祥物已打开", "Mascot enabled") } else { daozai::tr!("吉祥物已关闭", "Mascot disabled") });
@@ -1700,6 +1700,11 @@ mod open_path_tests {
 fn main() -> std::process::ExitCode {
     // 管理员内存清理只运行固定的一次性动作，不读取设置、插件或启动第二个岛仔。
     if let Some(code) = daozai::system_controls::admin_memory::command(std::env::args_os().skip(1)) {
+        std::process::exit(code as i32);
+    }
+    // 在配置、诊断、插件和单实例初始化前处理短时管理员任务。
+    #[cfg(windows)]
+    if let Some(code) = daozai::system_controls::memory_optimization_command(std::env::args_os()) {
         std::process::exit(code as i32);
     }
     #[cfg(all(windows, feature = "sdk-js"))]

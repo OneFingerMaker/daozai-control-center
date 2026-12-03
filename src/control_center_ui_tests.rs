@@ -182,6 +182,8 @@ fn control_center_memory_trims_only_explicitly_selected_process_identities() {
     h.hover(H::local(150.0, 60.0), 1.0);
     click_control(&mut h, "control-center-memory");
     h.frame(vec![]);
+    click_control(&mut h, "control-memory-processes");
+    h.frame(vec![]);
     h.cmds.clear();
     click_control(&mut h, "control-memory-trim-all");
     assert!(h.cmds.contains(&Cmd::Control(Action::Trim(
@@ -211,7 +213,7 @@ fn control_center_memory_trims_only_explicitly_selected_process_identities() {
     click_control(&mut h, "control-list-next");
     assert!(h.app.controls.first > 0);
     h.wheel(120.0);
-    assert_eq!(h.app.page(), original);
+    assert_eq!(h.app.page(), crate::app::CONTROL_CENTER_PAGE);
     assert!(h.app.control_center_open);
     click_control(&mut h, "control-center-back");
     h.frame(vec![]);
@@ -287,8 +289,7 @@ fn control_center_frame_rate_does_not_keep_hidden_animations_at_high_frequency()
     let mut h = H::new();
     h.app.settings.pet = false;
     h.app.settings.frame_rate = crate::model::FrameRate::Fps120;
-    h.app.pomo.running = true;
-    h.app.show_page(1);
+    h.app.show_page(crate::app::MUSIC_PAGE);
     h.frame(vec![]);
     assert!(h.repaint_after <= Duration::from_secs_f64(1. / 120.));
     h.fullscreen = true;
@@ -398,6 +399,16 @@ fn control_center_realtime_views_request_smooth_frames_and_stop_when_hidden() {
     h.app.settings.visible_pages[crate::app::PERFORMANCE_PAGE] = true;
     h.app.show_page(crate::app::PERFORMANCE_PAGE);
     h.hover(H::local(160.0, 110.0), 3.0);
+    // 控制中心停止采样后，模拟切到性能页时收到第一条新数据。
+    let refreshed = Instant::now();
+    h.app.performance.history.push_back((
+        refreshed,
+        crate::performance::Reading {
+            cpu: Some(20.0),
+            ..Default::default()
+        },
+    ));
+    h.app.performance.received_at = Some(refreshed);
     h.frame(vec![]);
     assert!(
         h.repaint_after <= Duration::from_secs_f64(1.0 / 60.0),
@@ -456,25 +467,196 @@ fn control_center_system_cleanup_requires_explicit_click_and_keeps_original_navi
         .iter()
         .all(|cmd| !matches!(cmd, Cmd::Control(Action::SystemTrim(_)))));
     h.frame(vec![]);
-    for (id, selection) in [
-        ("control-system-cache", Selection::Cache),
-        ("control-system-standby", Selection::Standby),
-        ("control-system-both", Selection::Both),
-    ] {
-        h.cmds.clear();
-        click_control(&mut h, id);
+    for duplicate in ["control-system-cache", "control-system-both"] {
         assert!(h
-            .cmds
-            .contains(&Cmd::Control(Action::SystemTrim(selection))));
+            .ctx
+            .read_response(eframe::egui::Id::new(("card", true, duplicate)))
+            .is_none());
     }
+    h.cmds.clear();
+    click_control(&mut h, "control-system-standby");
+    assert!(h
+        .cmds
+        .contains(&Cmd::Control(Action::SystemTrim(Selection::Standby))));
     h.app.controls.busy[2] = true;
     h.cmds.clear();
-    click_control(&mut h, "control-system-both");
+    click_control(&mut h, "control-system-standby");
     assert!(h.cmds.is_empty());
     click_control(&mut h, "control-center-back");
     assert_eq!(h.app.controls.view, View::Memory);
-    assert_eq!(h.app.page(), original);
+    assert_eq!(h.app.page(), crate::app::CONTROL_CENTER_PAGE);
     assert!(h.app.control_center_open);
+    click_control(&mut h, "control-center-back");
+    assert_eq!(h.app.controls.view, View::Home);
+    click_control(&mut h, "control-center-back");
+    assert_eq!(h.app.page(), original);
+    assert!(!h.app.control_center_open);
+}
+
+#[test]
+fn control_center_memory_optimization_respects_scope_busy_and_permission_retry() {
+    use crate::system_controls::{
+        Data, Event, MemoryRegion, OptimizeOptions, OptimizeResult, OptimizeStatus, OptimizeStep,
+    };
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    devices(&mut h);
+    h.app.show_control_center();
+    h.hover(H::local(150.0, 60.0), 1.0);
+    click_control(&mut h, "control-center-memory");
+    h.frame(vec![]);
+    h.cmds.clear();
+    assert!(!h.app.controls.memory_processes);
+    assert!(!h
+        .cmds
+        .iter()
+        .any(|cmd| matches!(cmd, Cmd::Control(Action::Optimize(_)))));
+    for i in 0..3usize {
+        click_control(&mut h, ("control-memory-region", i));
+    }
+    click_control(&mut h, "control-memory-optimize");
+    assert!(!h
+        .cmds
+        .iter()
+        .any(|cmd| matches!(cmd, Cmd::Control(Action::Optimize(_)))));
+    click_control(&mut h, ("control-memory-region", 1usize));
+    let options = OptimizeOptions {
+        working_sets: false,
+        file_cache: true,
+        low_priority_standby: false,
+    };
+    click_control(&mut h, "control-memory-optimize");
+    assert!(h.cmds.contains(&Cmd::Control(Action::Optimize(options))));
+    assert!(h.app.controls.begin(&Action::Optimize(options)));
+    h.cmds.clear();
+    click_control(&mut h, "control-memory-optimize");
+    click_control(&mut h, "control-memory-refresh");
+    click_control(&mut h, ("control-memory-region", 0usize));
+    assert_eq!(h.app.controls.optimize_options, options);
+    assert!(!h.cmds.iter().any(|cmd| matches!(cmd, Cmd::Control(_))));
+
+    h.app.controls.apply(Event {
+        lane: 2,
+        result: Err("已取消管理员授权".into()),
+    });
+    h.frame(vec![]);
+    click_control(&mut h, "control-memory-optimize");
+    assert!(h.cmds.contains(&Cmd::Control(Action::Optimize(options))));
+    assert!(h.app.controls.begin(&Action::Optimize(options)));
+    assert!(h.app.controls.errors[2].is_none());
+    let before = h.app.controls.memory.clone();
+    let result = OptimizeResult {
+        before_available: before.available,
+        after_available: Some(before.available.saturating_sub(1024)),
+        steps: vec![OptimizeStep {
+            region: MemoryRegion::FileCache,
+            status: OptimizeStatus::AccessDenied,
+        }],
+        note: "刷新失败".into(),
+    };
+    h.app.controls.apply(Event {
+        lane: 2,
+        result: Ok(Data::Optimize(None, result.clone())),
+    });
+    h.frame(vec![]);
+    assert!(!h.app.controls.busy[2]);
+    assert_eq!(h.app.controls.memory, before, "刷新失败不抹去上次快照");
+    assert_eq!(h.app.controls.optimization.as_ref(), Some(&result));
+    assert_eq!(result.succeeded(), 0, "优化失败不报告成功或虚构释放量");
+    let response = h.ctx.read_response(eframe::egui::Id::new((
+        "card",
+        true,
+        "control-memory-optimize-result",
+    )));
+    assert!(response.is_some(), "失败分项仍显示本次结果");
+}
+
+#[test]
+fn control_center_memory_modes_fit_each_dock_in_both_languages() {
+    use crate::{
+        locale::{self, Language},
+        model::Dock,
+    };
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    for language in [Language::Chinese, Language::English] {
+        for dock in Dock::ALL {
+            let mut h = H::new();
+            devices(&mut h);
+            h.app.settings.language = language;
+            locale::set(language);
+            h.app.settings.dock = dock;
+            h.app.show_control_center();
+            h.app.controls.show(View::Memory);
+            for processes in [false, true] {
+                h.app.controls.memory_processes = processes;
+                for _ in 0..90 {
+                    super::frame_control_draw(&mut h, None, vec![]);
+                }
+                let title_label = crate::tr!("内存优化", "Memory");
+                let title = h
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        eframe::egui::Shape::Text(text) if text.galley.text() == title_label => {
+                            Some(text.visual_bounding_rect())
+                        }
+                        _ => None,
+                    })
+                    .expect("memory title");
+                for shape in &h.shapes {
+                    if let eframe::egui::Shape::Text(text) = &shape.shape {
+                        let bounds = text.visual_bounding_rect();
+                        if text.galley.text() != title_label && shape.clip_rect.intersects(bounds) {
+                            assert!(
+                                !title.intersects(bounds),
+                                "{language:?}/{dock:?}: title overlaps {}",
+                                text.galley.text()
+                            );
+                        }
+                    }
+                }
+                let primary = if processes {
+                    "control-memory-trim-all"
+                } else {
+                    "control-memory-optimize"
+                };
+                for id in [
+                    primary,
+                    "control-memory-system-tab",
+                    "control-memory-processes",
+                    "control-memory-refresh",
+                ] {
+                    let response = h
+                        .ctx
+                        .read_response(eframe::egui::Id::new(("card", true, id)))
+                        .unwrap();
+                    assert!(
+                        response.interact_rect.width() > 40.0
+                            && response.interact_rect.height() > 18.0,
+                        "{language:?}/{dock:?}/{id}: {:?}",
+                        response.interact_rect
+                    );
+                }
+                if !processes {
+                    for i in 0..3usize {
+                        let response = h
+                            .ctx
+                            .read_response(eframe::egui::Id::new((
+                                "card",
+                                true,
+                                ("control-memory-region", i),
+                            )))
+                            .unwrap();
+                        assert!(
+                            response.interact_rect.height() > 25.0,
+                            "{dock:?}/region {i}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    locale::set(Language::Chinese);
 }
 
 #[test]
@@ -510,9 +692,13 @@ fn control_center_new_controls_fit_all_docks_and_render_device_previews() {
                     "control-center-exclude-capture",
                     "control-center-frame-rate",
                 ],
-                View::Workbench => &["workbench-images", "workbench-system-controls", "workbench-tasks"],
-                View::Extras => &["extras-interaction","extras-market","extras-subtitles"],
-                View::Interaction => &["island-liquid-toggle","island-press-toggle"],
+                View::Workbench => &[
+                    "workbench-images",
+                    "workbench-system-controls",
+                    "workbench-tasks",
+                ],
+                View::Extras => &["extras-interaction", "extras-market", "extras-subtitles"],
+                View::Interaction => &["island-liquid-toggle", "island-press-toggle"],
                 View::Market | View::Subtitles => &[],
                 View::Displays => &["control-displays-refresh", "control-center-brightness"],
                 View::Wifi => &[
@@ -521,16 +707,12 @@ fn control_center_new_controls_fit_all_docks_and_render_device_previews() {
                     "control-wifi-scan",
                 ],
                 View::Memory => &[
-                    "control-memory-trim",
+                    "control-memory-optimize",
+                    "control-memory-processes",
                     "control-memory-refresh",
                     "control-memory-system",
                 ],
-                View::SystemMemory => &[
-                    "control-system-cache",
-                    "control-system-standby",
-                    "control-system-both",
-                    "control-system-refresh",
-                ],
+                View::SystemMemory => &["control-system-standby", "control-system-refresh"],
                 View::CaptureTools => &["capture-save"],
                 View::FrameRate => &[],
                 View::Metrics => &[],
@@ -746,7 +928,7 @@ fn control_center_preserves_original_pages_and_returns_to_them() {
     h.app.show_control_center();
     h.hover(H::local(150.0, 60.0), 1.0);
     assert!(h.app.control_center_open);
-    assert_eq!(h.app.page(), crate::app::WEATHER_PAGE);
+    assert_eq!(h.app.page(), crate::app::CONTROL_CENTER_PAGE);
     assert_eq!(h.app.settings.page_order, order);
     assert_eq!(h.app.settings.visible_pages, enabled);
     h.click(H::local(21.0, 18.0));
@@ -756,6 +938,7 @@ fn control_center_preserves_original_pages_and_returns_to_them() {
     // 唯一启用的原页面仍可进入控制中心，也可通过导航回到原页面。
     h.app.settings.visible_pages.fill(false);
     h.app.settings.visible_pages[crate::app::WEATHER_PAGE] = true;
+    h.app.settings.visible_pages[crate::app::CONTROL_CENTER_PAGE] = true;
     h.hover(H::local(150.0, 60.0), 0.7);
     let shortcut = h
         .ctx
@@ -769,6 +952,8 @@ fn control_center_preserves_original_pages_and_returns_to_them() {
         .center();
     h.click(shortcut);
     assert!(h.app.control_center_open);
+    assert_eq!(h.app.page(), crate::app::CONTROL_CENTER_PAGE);
+    assert_eq!(h.app.controls.view, View::Workbench);
     h.app.go(crate::app::WEATHER_PAGE, 1.0);
     assert!(!h.app.control_center_open);
 }
@@ -1032,7 +1217,8 @@ fn control_center_suspends_the_covered_plugins_keyboard_session() {
         h.frame(vec![]);
     }
     assert!(h.app.control_center_open);
-    assert_eq!(h.app.page(), plugin_page);
+    assert_eq!(h.app.page(), crate::app::CONTROL_CENTER_PAGE);
+    assert_ne!(h.app.page(), plugin_page);
     assert!(
         h.app.plugins.status_pages().any(|(plugin, _)| plugin == id),
         "覆盖面板不能卸载或停用原插件"

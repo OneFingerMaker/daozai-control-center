@@ -1,6 +1,6 @@
 use super::{ENV_LOCK, H};
 use crate::{
-    app::{Cmd, WEATHER_PAGE},
+    app::{Cmd, CONTROL_CENTER_PAGE, SHELF_PAGE, WEATHER_PAGE},
     image_task_ui::{pixel_redaction, Tab},
     image_tasks::{OutputFormat, OutputImage, Redaction, TaskResult, TaskStatus},
     model::{Dock, Settings},
@@ -208,7 +208,7 @@ fn image_tools_control_center_entry_returns_without_renumbering_pages() {
     click_control(&mut h, "control-image-tools");
     h.hover(H::local(200.0, 60.0), 0.7);
     assert_eq!(h.app.controls.view, View::Images);
-    assert_eq!(h.app.page(), WEATHER_PAGE);
+    assert_eq!(h.app.page(), CONTROL_CENTER_PAGE);
     assert!(matches!(h.app.image_tools.tab, Tab::Editor));
     click_control(&mut h, "image-import");
     assert!(h.cmds.contains(&Cmd::ChooseImage));
@@ -230,7 +230,7 @@ fn image_tools_explicit_drop_loads_with_shelf_disabled() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut h = H::new();
     h.app.settings.pet = false;
-    h.app.settings.visible_pages[3] = false;
+    h.app.settings.visible_pages[SHELF_PAGE] = false;
     h.app.show_page(WEATHER_PAGE);
     let (path, pixels, _) = fixture();
     drop_into_editor(&mut h, path);
@@ -243,8 +243,8 @@ fn image_tools_explicit_drop_loads_with_shelf_disabled() {
         h.file_drop_zone.is_some(),
         "the explicit editor remains a native drop target without the shelf"
     );
-    assert_eq!(h.app.page(), WEATHER_PAGE);
-    assert!(!h.app.settings.visible_pages[3]);
+    assert_eq!(h.app.page(), CONTROL_CENTER_PAGE);
+    assert!(!h.app.settings.visible_pages[SHELF_PAGE]);
 }
 
 #[test]
@@ -258,7 +258,7 @@ fn image_tools_ordinary_png_drop_keeps_the_existing_shelf_route() {
         ..Default::default()
     });
     h.frame(vec![]);
-    assert_eq!(h.app.page(), 3);
+    assert_eq!(h.app.page(), SHELF_PAGE);
     assert!(!h.app.control_center_open);
     assert!(h.app.image_tools.source.is_none());
     assert_eq!(h.app.shelf.items, vec![path.clone()]);
@@ -687,7 +687,7 @@ fn image_tools_background_jobs_finish_after_navigation_and_badges_work_on_every_
         );
         assert_eq!(h.app.controls.view, View::Images);
         assert!(matches!(h.app.image_tools.tab, Tab::Tasks));
-        assert_eq!(h.app.page(), WEATHER_PAGE);
+        assert_eq!(h.app.page(), CONTROL_CENTER_PAGE);
         assert_eq!(h.app.settings.resident_order, order);
         // Opening a panel no longer marks clipped or hidden rows as read.
         // Let the real card expand until this row is fully visible.

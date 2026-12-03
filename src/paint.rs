@@ -672,7 +672,7 @@ pub fn note(c: &Card, cx: f32, cy: f32, size: f32, color: Color32) {
 
 /// 底部快捷切换使用适合小尺寸的单色图标。
 pub(crate) fn page_shortcut_icon(c: &Card, page: usize, x: f32, y: f32, color: Color32) {
-    use crate::app::{BLUETOOTH_PAGE, CALENDAR_PAGE, FOCUS_PAGE, MAIL_PAGE, MUSIC_PAGE, PERFORMANCE_PAGE, QUOTA_PAGE, SHELF_PAGE, TODO_PAGE, WATER_PAGE, WEATHER_PAGE};
+    use crate::app::{CONTROL_CENTER_PAGE, BLUETOOTH_PAGE, CALENDAR_PAGE, FOCUS_PAGE, MAIL_PAGE, MUSIC_PAGE, PERFORMANCE_PAGE, QUOTA_PAGE, SHELF_PAGE, TODO_PAGE, WATER_PAGE, WEATHER_PAGE};
 
     let c = c.shifted(x, y);
     let stroke = 1.15;
@@ -681,6 +681,12 @@ pub(crate) fn page_shortcut_icon(c: &Card, page: usize, x: f32, y: f32, color: C
     let outline = |x, y, w, h| c.stroke(x, y, w, h, 1.0, stroke, color);
 
     match page {
+        CONTROL_CENTER_PAGE => {
+            for (y,x) in [(-3.0,-2.0),(3.0,3.0)] {
+                line((-6.0,y),(6.0,y));
+                c.circle(x,y,2.1,color);
+            }
+        }
         MUSIC_PAGE => note(&c, 0.0, 0.0, 12.0, color),
         FOCUS_PAGE => {
             c.ring(0.0, 1.0, 4.6, stroke, color);

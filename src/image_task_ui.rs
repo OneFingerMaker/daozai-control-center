@@ -371,7 +371,7 @@ fn detail_text(c: &Card, text: &str, scroll: &mut f32, keyboard_active: bool) {
 }
 
 fn texture(ctx: &egui::Context, name: &str, pixels: &image::RgbaImage) -> TextureHandle {
-    let texture=ctx.load_texture(
+    let texture = ctx.load_texture(
         name,
         egui::ColorImage::from_rgba_unmultiplied(
             [pixels.width() as usize, pixels.height() as usize],
@@ -917,6 +917,10 @@ impl State {
 
 impl App {
     pub fn show_image_tools(&mut self) {
+        self.open_image_tools();
+    }
+
+    fn open_image_tools(&mut self) -> bool {
         let from_workbench = self.control_center_open && self.workbench_return;
         let return_view = if self.control_center_open {
             match self.controls.view {
@@ -927,23 +931,21 @@ impl App {
         } else {
             View::Home
         };
-        self.show_control_center();
+        if !self.open_control_view(View::Images) { return false; }
         self.workbench_return = from_workbench;
         self.image_tools.return_view = return_view;
-        self.controls.show(View::Images);
         self.image_tools.tab = Tab::Editor;
         self.image_tools.detail = None;
+        true
     }
     pub(crate) fn show_image_tasks(&mut self) {
-        self.show_image_tools();
-        self.image_tools.tab = Tab::Tasks;
+        if self.open_image_tools() { self.image_tools.tab = Tab::Tasks; }
     }
     pub(crate) fn show_latest_image_result(&mut self) -> bool {
         if self.image_tools.latest_output().is_none() {
             return false;
         }
-        self.show_image_tools();
-        self.image_tools.select_latest_result()
+        self.open_image_tools() && self.image_tools.select_latest_result()
     }
     pub(crate) fn copy_latest_image_result(&mut self) -> bool {
         let Some(output) = self.image_tools.latest_output() else {
@@ -973,7 +975,7 @@ impl App {
             ));
             return;
         }
-        self.show_image_tools();
+        if !self.open_image_tools() { return; }
         if let Err(error) = self.image_tools.load(path) {
             self.image_tools.message = Some(error);
         }
@@ -1454,11 +1456,13 @@ impl App {
             let ink = state
                 .mask_texture
                 .get_or_insert_with(|| {
-                    c.ui.ctx().load_texture(
+                    let texture = c.ui.ctx().load_texture(
                         "image-redaction-ink",
                         egui::ColorImage::new([1, 1], Color32::BLACK),
                         egui::TextureOptions::NEAREST,
-                    )
+                    );
+                    crate::skin_paint::mark_colored(texture.id());
+                    texture
                 })
                 .id();
             crate::skin_paint::mark_colored(texture.id());

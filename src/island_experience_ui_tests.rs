@@ -297,6 +297,11 @@ fn liquid_drag_visible_body_keeps_native_hit_and_painted_region() {
             h.region.contains_rect(body),
             "{dock:?}: native region clipped the liquid body"
         );
+        if matches!(dock, Dock::Top | Dock::Bottom) {
+            let edge = if dock == Dock::Top { body.center_top() } else { body.center_bottom() };
+            let point = edge + crate::island_interaction::inward(dock) * 3.0;
+            assert!(h.hit.contains(point), "{dock:?}: the lifted edge must keep native input: {body:?}, {:?}", h.hit);
+        }
         if dock == Dock::Top {
             super::image_task_ui_tests::optional_preview(&h, "island-liquid-drag", None);
         }

@@ -6,7 +6,7 @@ impl crate::app::App {
         let defaults=if self.side() {[CLOCK,WEATHER,BLUETOOTH,BATTERY,PERFORMANCE,MUSIC,FOCUS,QUOTA,PET,IMAGE_TASKS]}
             else if self.settings.show_battery {DEFAULT_ORDER}
             else {[QUOTA,PET,CLOCK,WEATHER,BATTERY,MUSIC,FOCUS,PERFORMANCE,BLUETOOTH,IMAGE_TASKS]};
-        let default: Vec<_> = defaults.into_iter().map(ResidentItem::Builtin).collect();
+        let default: Vec<_> = defaults.into_iter().filter(|&slot| slot != FOCUS).map(ResidentItem::Builtin).collect();
         #[cfg(feature="sdk-js")]
         let plugins: Vec<_> = self.plugins.pinned_items().map(|(id, name)| {
             (ResidentItem::Plugin(id.to_owned()), name.to_owned(), self.plugins.pinned_preview(id, ui))
@@ -14,6 +14,7 @@ impl crate::app::App {
         #[cfg(feature="sdk-js")]
         let default: Vec<_> = default.into_iter().chain(plugins.iter().map(|(item, _, _)| item.clone())).collect();
         let mut order=self.settings.resident_order.clone();
+        order.retain(|item|*item!=ResidentItem::Builtin(FOCUS));
         for item in &default {
             if !order.contains(item) { order.push(item.clone()); }
         }
@@ -33,11 +34,11 @@ impl crate::app::App {
         let performance_width=self.settings.performance_bar.width(self.settings.performance_visible_metrics(),&self.settings.performance_metric_order);
         let performance_enabled=self.module_on(crate::app::PERFORMANCE_PAGE) && performance_width>0.0;
         let performance_width=if performance_enabled {performance_width}else{20.0};
-        let mut layout=Layout::new(true,count.max(1),true,true,false,true,true);
+        let mut layout=Layout::new(true,count.max(1),true,false,false,true,true);
         layout.add_performance(performance_width);
         let wireless_width=self.wireless_bar_width();
         layout.append_bluetooth(if wireless_width>0.0 {wireless_width}else{24.0});
-        let image_task_badge=self.image_tools.badge();
+        let image_task_badge=self.background_task_badge();
         layout.append_image_tasks();
         #[cfg(feature="sdk-js")]
         layout.append_pinned(
@@ -116,7 +117,7 @@ impl crate::app::App {
             }
             let label=|slot|match slot{
                 CLOCK if day.is_some()=>if clock.is_some(){crate::tr!("时间和日期", "Time and date")}else{crate::tr!("日期", "Date")},
-                CLOCK=>crate::tr!("时间", "Time"),BATTERY=>crate::tr!("电脑电量", "Computer Battery"),WEATHER=>crate::tr!("天气", "Weather"),QUOTA=>crate::tr!("AI 额度", "AI usage"),MUSIC=>crate::tr!("音乐", "Music"),FOCUS=>crate::tr!("专注", "Focus"),PERFORMANCE=>crate::tr!("系统性能", "System performance"),BLUETOOTH=>crate::tr!("无线设备电量", "Wireless Battery Levels"),IMAGE_TASKS=>crate::tr!("图片任务", "Image tasks"),_=>crate::tr!("吉祥物", "Mascot")};
+                CLOCK=>crate::tr!("时间", "Time"),BATTERY=>crate::tr!("电脑电量", "Computer Battery"),WEATHER=>crate::tr!("天气", "Weather"),QUOTA=>crate::tr!("AI 额度", "AI usage"),MUSIC=>crate::tr!("音乐", "Music"),PERFORMANCE=>crate::tr!("系统性能", "System performance"),BLUETOOTH=>crate::tr!("无线设备电量", "Wireless Battery Levels"),IMAGE_TASKS=>crate::tr!("后台任务", "Background tasks"),_=>crate::tr!("吉祥物", "Mascot")};
             for (index,slot) in entries {
                 let item=&order[index];
                 #[cfg(feature="sdk-js")]
@@ -146,7 +147,7 @@ impl crate::app::App {
                 let dx=if is_dragged{pointer.map(|p|((p.x-origin.x)/scale-(left+width/2.0)).clamp(-left,layout.width-left-width)).unwrap_or(0.0)}else{0.0};
                 if is_dragged {ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);}
                 else if response.hovered(){ui.painter().rect_filled(rect,6.0,Color32::from_white_alpha(18));}
-                let active=match slot{CLOCK=>clock.is_some()||day.is_some(),BATTERY=>self.settings.show_battery&&self.resident_power.0.is_some(),WEATHER=>weather_snapshot.is_some(),PET=>self.pet_enabled()&&!self.side(),QUOTA=>count>0,MUSIC=>self.media.is_music(),FOCUS=>self.pomo.running,PERFORMANCE=>self.performance_on_bar(),BLUETOOTH=>wireless_width>0.0,IMAGE_TASKS=>image_task_badge.is_some(),
+                let active=match slot{CLOCK=>clock.is_some()||day.is_some(),BATTERY=>self.settings.show_battery&&self.resident_power.0.is_some(),WEATHER=>weather_snapshot.is_some(),PET=>self.pet_enabled()&&!self.side(),QUOTA=>count>0,MUSIC=>self.media.is_music(),PERFORMANCE=>self.performance_on_bar(),BLUETOOTH=>wireless_width>0.0,IMAGE_TASKS=>image_task_badge.is_some(),
                     #[cfg(feature="sdk-js")]
                     _=>plugin.is_some_and(|(_,_,display)|display.is_some()),
                     #[cfg(not(feature="sdk-js"))]
@@ -166,7 +167,6 @@ impl crate::app::App {
                     WEATHER=>if let Some(snapshot)=weather_snapshot.as_ref(){self.paint_pill_weather(&c,x,&layout,snapshot);}else{crate::weather_ui::icon(&c,x,15.0,16.0,crate::weather::Kind::Partly);},
                     PET=>self.pet.draw(&c,x,self.t,self.skin_palette()),
                     MUSIC=>paint::playback_bars(&c,x,15.0,self.t,self.media.playing,theme::WHITE),
-                    FOCUS=>crate::focus_bar::draw(&c,x,15.0,self.t,&self.pomo,self.phase_secs(self.pomo.phase),false),
                     BLUETOOTH if wireless_width>0.0=>self.draw_wireless_bar(&c,cx,&layout),
                     BLUETOOTH=>{
                         c.ring(x,15.0,9.0,2.0,theme::GRAY);

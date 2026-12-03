@@ -169,7 +169,7 @@ pub fn run(selection: Selection) -> Result<Report, String> {
 #[cfg(windows)]
 mod native {
     use super::*;
-    use crate::system_controls::win::Handle;
+    use crate::system_controls::win::{apply_memory_list_command, Handle};
     use std::{mem::size_of, os::windows::ffi::OsStrExt};
     use windows::{
         core::{w, PCWSTR},
@@ -180,14 +180,6 @@ mod native {
             UI::{Shell::*, WindowsAndMessaging::SW_HIDE},
         },
     };
-
-    // Native ABI, independently declared from phnt's SYSTEM_INFORMATION_CLASS and
-    // SYSTEM_MEMORY_LIST_COMMAND: class 80, MemoryPurgeStandbyList = 4 (Vista+).
-    // No modified-page flush, all-process trimming, or persistent quota changes.
-    #[link(name = "ntdll")]
-    extern "system" {
-        fn NtSetSystemInformation(class: i32, information: *const u32, length: u32) -> i32;
-    }
 
     struct Privilege {
         token: Handle,
@@ -295,8 +287,8 @@ mod native {
                         },
                     }
                 } else {
-                    let command = 4u32;
-                    match NtSetSystemInformation(80, &command, size_of::<u32>() as u32) as u32 {
+                    // MemoryPurgeStandbyList (Vista+)
+                    match apply_memory_list_command(4) as u32 {
                         0..=0x7FFF_FFFF => Outcome::Success,
                         0xC000_0061 => Outcome::Privilege,
                         0xC000_0022 => Outcome::Denied,

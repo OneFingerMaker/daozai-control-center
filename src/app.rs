@@ -43,6 +43,12 @@ pub const CALENDAR_PAGE: usize = 7;
 pub const WEATHER_PAGE: usize = 8;
 pub const PERFORMANCE_PAGE: usize = 9;
 pub const BLUETOOTH_PAGE: usize = 10;
+pub const CONTROL_CENTER_PAGE: usize = 11;
+
+/// 下线功能保留编号用于读取旧配置，但不再提供入口或后台任务。
+pub(crate) fn page_available(page: usize) -> bool {
+    !matches!(page, FOCUS_PAGE | WATER_PAGE)
+}
 pub(crate) const WEATHER_H: f32 = 232.0;
 pub(crate) const CALENDAR_H: f32 = 216.0;
 pub const BAR_W: f32 = 163.0; // 收起药丸宽
@@ -87,13 +93,13 @@ fn pill_shadow(painter:&egui::Painter,rect:Rect,radius:f32,strength:f32){
         painter.rect_filled(r,radius+grow*0.8,Color32::from_black_alpha((255.0*a*strength) as u8));
     }
 }
-pub(crate) const PAGE_NAMES: [&str; 11] = ["音乐", "专注", "健康", "置物架", "待办", "邮箱", "AI 额度", "日程", "天气", "系统性能", "无线设备"];
-const PAGE_NAMES_ENGLISH: [&str; PAGE_NAMES.len()] = ["Music", "Focus", "Health", "Shelf", "Tasks", "Mail", "AI Usage", "Calendar", "Weather", "Performance", "Wireless"];
+pub(crate) const PAGE_NAMES: [&str; 12] = ["音乐", "专注", "健康", "置物架", "待办", "邮箱", "AI 额度", "日程", "天气", "系统性能", "无线设备", "工作台"];
+const PAGE_NAMES_ENGLISH: [&str; PAGE_NAMES.len()] = ["Music", "Focus", "Health", "Shelf", "Tasks", "Mail", "AI Usage", "Calendar", "Weather", "Performance", "Wireless", "Workbench"];
 pub(crate) const PAGE_SHORTCUT_KEYS: [&str; PAGE_NAMES.len()] = [
     "music", "focus", "health", "shelf", "tasks", "mail", "quota", "calendar", "weather",
-    "performance", "wireless",
+    "performance", "wireless", "control-center",
 ];
-pub(crate) const PAGE_SETTINGS_TABS: [usize; 11] = [1,2,3,5,4,7,11,8,12,15,crate::extras::SETTINGS_TAB_WIRELESS];
+pub(crate) const PAGE_SETTINGS_TABS: [usize; 12] = [1,2,3,5,4,7,11,8,12,15,crate::extras::SETTINGS_TAB_WIRELESS,crate::extras::SETTINGS_TAB_CONTROL_CENTER];
 
 // ---------- 动效参数 ----------
 /// 悬停意图缓冲：光标停留这么久才真正展开（期间药丸轻微胀大作为反馈），防误触。
@@ -1078,7 +1084,6 @@ pub struct App {
     pub(crate) weather: crate::weather::State,
     pub(crate) weather_source: crate::weather_source_ui::State,
     pub(crate) updates: crate::updates::State,
-    pub(crate) supporters: crate::supporters::State,
     pub(crate) resident: bar::Motion,
     pub(crate) performance: crate::performance::Monitor,
     pub(crate) resident_power: (Option<u8>,bool),
@@ -1111,6 +1116,10 @@ impl App {
         let weather_source=crate::weather_source_ui::State::load();
         let mut weather=crate::weather::State::load(&settings.weather_city,settings.weather_position.as_ref());
         if weather_source.displayed==crate::weather_source_ui::Provider::Qweather {weather.snapshot=weather_source.runtime.snapshot();}
+        let mut controls = crate::system_controls::State::default();
+        if initial_page == CONTROL_CENTER_PAGE {
+            controls.show(crate::system_controls::View::Workbench);
+        }
         Self {
             #[cfg(windows)]
             wireless_enhancement: crate::bt::halo_component::Component::load(model::config_dir().join("wireless-battery")),
@@ -1167,9 +1176,9 @@ impl App {
             grip_hover_since: None,
             interaction: Default::default(),
             page: initial_page,
-            control_center_open: false,
-            workbench_return: false,
-            controls: Default::default(),
+            control_center_open: initial_page == CONTROL_CENTER_PAGE,
+            workbench_return: initial_page == CONTROL_CENTER_PAGE,
+            controls,
             image_tools: Default::default(),
             market: Default::default(),
             subtitles: Default::default(),
@@ -1281,7 +1290,6 @@ impl App {
             weather,
             weather_source,
             updates: crate::updates::State::load(model::config_dir().join("update-check.json")),
-            supporters: crate::supporters::State::new(model::config_dir().join("supporters")),
             performance: Default::default(), resident: Default::default(), resident_power:(None,false),
         }
     }
@@ -1879,7 +1887,15 @@ impl App {
     }
 
     pub fn show_control_center(&mut self) {
-        self.show_page(self.page);
+        self.open_control_view(crate::system_controls::View::Home);
+    }
+
+    pub(crate) fn open_control_view(&mut self, view: crate::system_controls::View) -> bool {
+        if !self.module_on(CONTROL_CENTER_PAGE) {
+            self.open_page_settings(CONTROL_CENTER_PAGE);
+            return false;
+        }
+        self.show_page(CONTROL_CENTER_PAGE);
         #[cfg(feature="sdk-js")]
         {
             self.plugins.clear_island_prompts();
@@ -1888,18 +1904,42 @@ impl App {
         self.cancel_edit();
         self.subpage = None;
         self.music_volume_open = false;
-        self.control_center_open = true;
-        self.workbench_return = false;
-        self.controls.view = crate::system_controls::View::Home;
+        self.workbench_return = view == crate::system_controls::View::Workbench;
+        self.controls.show(view);
         self.controls.read = [false; 3];
         self.hover_lock = false;
         self.h.target = self.expanded_height();
+        true
+    }
+
+    pub(crate) fn leave_control_center(&mut self) {
+        let previous = self.page_from;
+        let target = if previous != CONTROL_CENTER_PAGE && self.module_on(previous) {
+            Some(previous)
+        } else {
+            self.navigation_pages().find(|&page| page != CONTROL_CENTER_PAGE)
+        };
+        self.controls.clear_input();
+        if let Some(page) = target {
+            self.go(page, -1.0);
+        } else {
+            self.controls.show(crate::system_controls::View::Workbench);
+            self.workbench_return = true;
+            self.open = false;
+            self.hold_open = false;
+            self.hover_lock = true;
+            self.forced_open_until = 0.0;
+        }
     }
 
     pub fn show_workbench(&mut self) {
-        self.show_control_center();
-        self.workbench_return = true;
-        self.controls.show(crate::system_controls::View::Workbench);
+        self.open_control_view(crate::system_controls::View::Workbench);
+    }
+
+    pub(crate) fn background_task_badge(&self) -> Option<String> {
+        self.module_on(CONTROL_CENTER_PAGE)
+            .then(|| self.image_tools.badge())
+            .flatten()
     }
 
     pub(crate) fn workbench_developer_page(&self) -> Option<(usize, &'static str)> {
@@ -1921,9 +1961,8 @@ impl App {
     ) {
         // 原生选择器可能打开很久，返回后给用户完整的保存时间，并保留未保存的草稿。
         let from_workbench = self.control_center_open && self.workbench_return;
-        self.show_control_center();
+        if !self.open_control_view(crate::system_controls::View::CaptureTools) { return; }
         self.workbench_return = from_workbench;
-        self.controls.show(crate::system_controls::View::CaptureTools);
         self.controls.capture_kind = kind;
         self.forced_open_until = now + 4.0;
         match result {
@@ -1939,8 +1978,9 @@ impl App {
 
     pub fn capture_failed(&mut self, message: impl Into<String>) {
         let from_workbench = self.workbench_return;
-        self.show_control_center();
-        self.workbench_return = from_workbench;
+        if self.open_control_view(crate::system_controls::View::Home) {
+            self.workbench_return = from_workbench;
+        }
         self.say(message);
     }
     pub fn frame_interval(&self) -> Duration { self.settings.frame_rate.interval(self.render_compat_running) }
@@ -1995,6 +2035,7 @@ impl App {
 
     /// 模块是否开启（与「页面管理」里的页面开关一致）。
     pub fn module_on(&self,page:usize)->bool {
+        if !page_available(page) { return false; }
         self.settings.visible_pages.get(page).copied().unwrap_or_else(||page-PAGE_NAMES.len()<self.status_page_count())
     }
     /// 收信线程是否应运行：邮箱模块开启且打开了「新邮件提醒」。
@@ -2020,6 +2061,7 @@ impl App {
     }
 
     pub(crate) fn set_page_visible(&mut self,page:usize,visible:bool) {
+        if !page_available(page) { return; }
         if !visible && self.settings.visible_pages.iter().filter(|enabled|**enabled).count()==1
             && self.settings.visible_pages[page] { return; }
         self.settings.visible_pages[page]=visible;
@@ -2040,7 +2082,7 @@ impl App {
         if page==SHELF_PAGE {self.clipboard.set_enabled(self.clipboard_active());}
         if !visible {
             match page {
-                FOCUS_PAGE=>self.pomo.running=false,
+                CONTROL_CENTER_PAGE => self.subtitles.stop(),
                 MAIL_PAGE=>self.close_mail_module(),
                 CALENDAR_PAGE=>{
                     self.calendar.view.loading=false;
@@ -2091,7 +2133,7 @@ impl App {
         use model::OrderedPage;
         model::ordered_pages(&settings.page_order, &settings.plugin_page_order, status_pages.iter().map(|(id, _)| id.as_str()))
             .filter_map(move |page| match page {
-                OrderedPage::Builtin(page) => settings.visible_pages[page].then_some(page),
+                OrderedPage::Builtin(page) => (page_available(page) && settings.visible_pages[page]).then_some(page),
                 OrderedPage::Plugin(id) => status_pages.iter().position(|(source, _)| source == id)
                     .map(|index| PAGE_NAMES.len() + index),
             })
@@ -2110,6 +2152,11 @@ impl App {
     }
 
     fn open_page_settings(&mut self, page: usize) {
+        if !page_available(page) {
+            self.settings_tab = crate::extras::SETTINGS_TAB_PAGES;
+            self.open_settings();
+            return;
+        }
         #[cfg(feature="sdk-js")]
         if let Some(id) = page.checked_sub(PAGE_NAMES.len())
             .and_then(|index| self.status_pages.get(index)).map(|(id, _)| id.clone())
@@ -2155,11 +2202,9 @@ impl App {
             self.page_from=previous.unwrap_or(page);
         } else {
             let fallback=self.navigation_pages().next().unwrap_or(MUSIC_PAGE);
-            self.page=fallback;
+            self.go(fallback, 1.0);
             self.page_from=self.page;
             self.page_t0=self.t-PAGE_TURN_DURATION as f64;
-            self.subpage=None;
-            self.cancel_edit();
         }
         self.dots_target();
     }
@@ -2209,8 +2254,18 @@ impl App {
 
     /// 带过渡地切到某页。`dir` > 0 表示内容从右侧进入。
     pub(crate) fn go(&mut self, page: usize, dir: f32) {
-        if self.module_on(page) { self.control_center_open = false; self.workbench_return = false; self.controls.clear_input(); }
-        if page == self.page || !self.module_on(page) { return; }
+        if !self.module_on(page) { return; }
+        let entering = page == CONTROL_CENTER_PAGE && !self.control_center_open;
+        self.control_center_open = page == CONTROL_CENTER_PAGE;
+        self.controls.clear_input();
+        if entering {
+            self.workbench_return = true;
+            self.controls.show(crate::system_controls::View::Workbench);
+            self.controls.read = [false; 3];
+        } else if !self.control_center_open {
+            self.workbench_return = false;
+        }
+        if page == self.page { return; }
         #[cfg(feature="sdk-js")]
         self.plugins.clear_island_prompts();
         if self.drag_departing {
@@ -2560,8 +2615,12 @@ impl App {
         self.screen=env.screen;
         if !self.side() { self.horizontal_width = win.width(); }
         if self.effective_skin().is_glass() {
-            let target=if self.effective_skin()==model::Skin::GlassLight {glass::light_tint(env.backdrop,env.glass_blur)}else{glass::glass_tint(env.backdrop,env.glass_blur)};
-            self.glass_tint=if self.glass_tint<=0.0 {target}else{anim::approach(self.glass_tint,target,3.0,dt)};
+            let target = if let Some(paper) = self.settings.page_color {
+                let palette = self.skin_palette().unwrap();
+                glass::tint_for_contrast(env.backdrop.unwrap_or([0.5;3]), palette.ink.map(|v|v as f32/255.0), paper.map(|v|v as f32/255.0), 0.1, 1.0, glass::TEXT_CONTRAST)
+            } else if self.effective_skin()==model::Skin::GlassLight {glass::light_tint(env.backdrop,env.glass_blur)}else{glass::glass_tint(env.backdrop,env.glass_blur)};
+            let target = target.max(self.settings.glass_opacity.clamp(10,95) as f32 / 100.0);
+            self.glass_tint=if self.glass_tint<=target {target}else{anim::approach(self.glass_tint,target,3.0,dt)};
         }
         let browser_minimal=self.settings.browser_minimal && self.browser_at_top;
         if browser_minimal && !self.browser_minimal_active && !self.hold_open {
@@ -2640,7 +2699,7 @@ impl App {
         // 放不下整组时不挤压其他常驻项，整组隐藏。
         let wireless_w=self.wireless_bar_width();
         if !wireless.is_empty()&&wireless_w<=self.resident_limit()-layout.width-12.0 {layout.append_bluetooth(wireless_w);}
-        if self.image_tools.badge().is_some() {layout.append_image_tasks();}
+        if self.background_task_badge().is_some() {layout.append_image_tasks();}
         #[cfg(feature="sdk-js")]
         {
             let suppress = self.plugin_pins_suppressed(env);
@@ -2696,7 +2755,7 @@ impl App {
 
         // 胶囊皮肤悬浮在屏幕顶边下方。
         let pill = self.settings.island_shape==model::IslandShape::Pill || self.interaction.gap()>1.0;
-        let top = win.top() + if pill { PILL_GAP } else { 0.0 };
+        let top = win.top() + if self.settings.island_shape==model::IslandShape::Pill { PILL_GAP } else { 0.0 };
         let bottom=self.dock()==model::Dock::Bottom;
         let orient=|r:Rect| if bottom {
             let axis=win.top()+win.bottom();
@@ -3679,15 +3738,33 @@ impl App {
     /// 基础皮肤的换色调色板，也用于独立设置窗口的预览。
     pub(crate) fn skin_palette(&self)->Option<crate::skin_paint::Palette> {
         #[cfg(feature="sdk-js")]
-        if let Some(skin)=self.plugins.active_skin() {return Some(skin.palette);}
-        match self.settings.skin {model::Skin::Cream=>Some(crate::skin_paint::CREAM),model::Skin::GlassLight=>Some(crate::skin_paint::GLASS_LIGHT),model::Skin::GlassDark=>Some(crate::skin_paint::GLASS_DARK),model::Skin::Classic|model::Skin::Fluid=>None}
+        let plugin_palette = self.plugins.active_skin().map(|skin|skin.palette);
+        #[cfg(not(feature="sdk-js"))]
+        let plugin_palette = None;
+        let base = plugin_palette.or(match self.settings.skin {model::Skin::Cream=>Some(crate::skin_paint::CREAM),model::Skin::GlassLight=>Some(crate::skin_paint::GLASS_LIGHT),model::Skin::GlassDark=>Some(crate::skin_paint::GLASS_DARK),model::Skin::Classic|model::Skin::Fluid=>None});
+        if self.settings.page_color.is_none() && self.settings.accent_color.is_none() { return base; }
+        let mut palette = base.unwrap_or(crate::skin_paint::CLASSIC);
+        if let Some(paper) = self.settings.page_color {
+            let light = crate::glass::rel_luminance(paper.map(|v| v as f32 / 255.0)) > 0.179;
+            palette = if light { crate::skin_paint::GLASS_LIGHT } else { crate::skin_paint::GLASS_DARK };
+            palette.paper = paper;
+            palette.ink = if light { [0;3] } else { [255;3] };
+            if !self.effective_skin().is_glass() { palette.dark_alpha = 1.0; }
+        }
+        if let Some(accent) = self.settings.accent_color { palette.accent = Some(accent); }
+        Some(palette)
     }
 
-    /// 设置页预览用的岛体底色：没有真实模糊，毛玻璃按较实的玻璃表现。
+    /// 设置页预览用的岛体底色，跟随用户选择的颜色和不透明度。
     pub(crate) fn preview_fill(&self)->Color32 {
+        if let Some([r,g,b]) = self.settings.page_color {
+            let alpha = if self.effective_skin().is_glass() { (self.settings.glass_opacity as f32 * 2.55).round() as u8 } else { 255 };
+            return Color32::from_rgba_unmultiplied(r,g,b,alpha);
+        }
+        let alpha=(self.settings.glass_opacity.clamp(10,95) as f32*2.55).round() as u8;
         match self.effective_skin() {
-            model::Skin::GlassDark=>{let (r,g,b)=glass::GROUND_DARK;Color32::from_rgba_unmultiplied(r,g,b,215)}
-            model::Skin::GlassLight=>{let [r,g,b]=glass::LIGHT_GROUND.map(|v|(v*255.0).round() as u8);Color32::from_rgba_unmultiplied(r,g,b,225)}
+            model::Skin::GlassDark=>{let (r,g,b)=glass::GROUND_DARK;Color32::from_rgba_unmultiplied(r,g,b,alpha)}
+            model::Skin::GlassLight=>{let [r,g,b]=glass::LIGHT_GROUND.map(|v|(v*255.0).round() as u8);Color32::from_rgba_unmultiplied(r,g,b,alpha)}
             _=>self.glass_fill(),
         }
     }
@@ -3695,11 +3772,15 @@ impl App {
     /// 岛体底色：经典为纯黑；奶油为暖白；毛玻璃按当前着色量叠加深色或浅色玻璃。
     fn glass_fill(&self)->Color32 {
         #[cfg(feature="sdk-js")]
-        if let Some(skin)=self.plugins.active_skin().filter(|skin|matches!(skin.base,model::Skin::Classic|model::Skin::Cream)) {
+        if let Some(skin)=self.plugins.active_skin().filter(|skin|self.settings.page_color.is_none() && matches!(skin.base,model::Skin::Classic|model::Skin::Cream)) {
             let [r,g,b]=skin.palette.paper;
             return Color32::from_rgb(r,g,b);
         }
         let alpha=(self.glass_tint.clamp(0.0,1.0)*255.0).round() as u8;
+        if let Some([r,g,b]) = self.settings.page_color {
+            return if self.effective_skin().is_glass() { Color32::from_rgba_unmultiplied(r,g,b,alpha) }
+                else { Color32::from_rgb(r,g,b) };
+        }
         match self.effective_skin() {
             model::Skin::GlassDark=>{let (r,g,b)=glass::GROUND_DARK;Color32::from_rgba_unmultiplied(r,g,b,alpha)}
             model::Skin::GlassLight=>{let [r,g,b]=glass::LIGHT_GROUND.map(|v|(v*255.0).round() as u8);Color32::from_rgba_unmultiplied(r,g,b,alpha)}
@@ -3718,7 +3799,7 @@ impl App {
     /// 绘制岛体（或通知胶囊）的本体：经典皮肤为纯黑；毛玻璃为着色底 + 顶部柔光 + 边缘高光。
     fn paint_body(&self,painter:&egui::Painter,rect:Rect,flare:f32,flare_h:f32,radius:f32,feather:f32){
         let skin=self.effective_skin();
-        if skin==model::Skin::Fluid {
+        if skin==model::Skin::Fluid && self.settings.page_color.is_none() {
             let pill=self.settings.island_shape==model::IslandShape::Pill || self.interaction.gap()>1.0;
             let (map,frame)=shape::EdgeMap::of(rect,if pill {model::Dock::Top}else{self.dock()});
             let mut rows=shape::sections(frame,flare,flare_h,radius);
@@ -4462,18 +4543,6 @@ impl App {
             }
             if settings.clicked(){self.open_page_settings(self.page);}
         }
-        if self.subpage==Some(self.page) {
-            c.text(15.0,25.0,"‹",19.0,W::Bold,theme::WHITE,H::Left);
-            // 健康提醒设置沿用主页的标题 + 喝水/久坐切换，切到哪边就设置哪边。
-            if self.page==2 && self.health_time {c.text(31.0,25.0,crate::tr!("提醒时段", "Reminder hours"),size::TITLE,W::Bold,theme::WHITE,H::Left);}
-            else if self.page==2 {let sv=self.sit_view_t.pos.clamp(0.0,1.0);self.health_tabs(c,31.0,sv);}
-            else {c.text(37.0,25.0,crate::tr!("专注设置", "Focus settings"),size::TITLE,W::Bold,theme::WHITE,H::Left);}
-            // 「提醒时段」二级页的返回先回到健康提醒设置，再退出设置。
-            if c.hit(9.0,7.0,28.0,23.0,"subpage-back").clicked(){
-                if self.page==2 && self.health_time {self.health_time=false;} else {self.subpage=None;self.settings_editing=false;}
-            }
-            self.page_settings(c);self.nav(c);return false;
-        }
         #[cfg(feature="sdk-js")]
         self.draw_plugin_keyboard(c, env, cmds);
         let e = self.page_e();
@@ -4578,10 +4647,8 @@ impl App {
             return;
         }
         let (a, b, col) = match page {
-            0 | CALENDAR_PAGE => return,
-            1 => (crate::tr!("番茄", "Pomodoro"), crate::tr!("专注", ""), theme::RED_TOP),
-            // 健康页的标题由页面自己画（「健康提醒」+ 喝水/久坐分段切换）。
-            2 => return,
+            0 | CALENDAR_PAGE | CONTROL_CENTER_PAGE => return,
+            FOCUS_PAGE | WATER_PAGE => return,
             // 置物架的标题就是「置物架 | 剪贴板」分栏，由页面自己画。
             3 => return,
             4 => (crate::tr!("待办", "Tasks"), crate::tr!("清单", ""), theme::GREEN),
@@ -4604,13 +4671,7 @@ impl App {
     fn nav(&mut self, c: &Card) {
         let all_pages:Vec<_>=self.navigation_pages().collect();
         if all_pages.is_empty() { return; }
-        if all_pages.len() == 1 {
-            if self.draw_control_center_shortcut(c, PW / 2.0, self.page_height.pos - 13.0) {
-                if self.control_center_open { self.control_center_open = false; self.workbench_return = false; self.controls.clear_input(); }
-                else { self.show_workbench(); }
-            }
-            return;
-        }
+        if all_pages.len() == 1 { return; }
         let shortcuts = self.page_shortcuts_enabled();
         if !shortcuts || !self.settings.hide_page_arrows {
             // 停靠方式决定箭头的锚点，切页改变面板高度时仍可原地点击。
@@ -4641,11 +4702,11 @@ impl App {
             }
         }
         // 页数较多时，底栏随当前页移动，滚轮仍可切到每一页。
-        let max_slots=if shortcuts {PAGE_NAMES.len()}else{40};
+        let max_slots=if shortcuts {11}else{40};
         let current=all_pages.iter().position(|&page|page==self.page).unwrap_or_default();
         let start=current.saturating_sub(max_slots/2).min(all_pages.len().saturating_sub(max_slots));
         let pages=&all_pages[start..(start+max_slots).min(all_pages.len())];
-        let dot_width=|page:usize|self.dots.get(page).map_or(if page==self.page {16.0}else{4.0},|dot|dot.pos);
+        let dot_width=|page:usize|if page==CONTROL_CENTER_PAGE && !shortcuts {22.0} else {self.dots.get(page).map_or(if page==self.page {16.0}else{4.0},|dot|dot.pos)};
         let gap = if shortcuts { 3.0 } else { 4.0 };
         let dot_scale = if shortcuts { 0.75 } else { 1.0 };
         let dot_size = 4.0 * dot_scale;
@@ -4660,9 +4721,7 @@ impl App {
         let shortcut_slot = 26.0;
         let group_gap = 14.0;
         let shortcut_width = if shortcuts { shortcut_slot * pages.len() as f32 + group_gap } else { 0.0 };
-        let mut x = (PW - dots_width - shortcut_width - 28.0) / 2.0;
-        let center_clicked = self.draw_control_center_shortcut(c, x + 11.0, dot_y.min(self.page_height.pos - 13.0));
-        x += 28.0;
+        let mut x = (PW - dots_width - shortcut_width) / 2.0;
         let mut clicked = None;
         if shortcuts {
             let row_width = dots_width + shortcut_width;
@@ -4717,6 +4776,11 @@ impl App {
         }
         for &i in pages {
             let w = dot_width(i).max(3.0) * dot_scale;
+            if i == CONTROL_CENTER_PAGE && !shortcuts {
+                if self.draw_control_center_shortcut(c, x + w/2.0, dot_y.min(self.page_height.pos - 13.0)) { clicked = Some(i); }
+                x += w + gap;
+                continue;
+            }
             let on = anim::remap(w, 4.0 * dot_scale, 16.0 * dot_scale);
             let col = paint::mix(Color32::from_rgb(92, 92, 96), theme::WHITE, on);
             c.fill(x, dot_y - dot_size / 2.0, w, dot_size, dot_size / 2.0, col);
@@ -4735,10 +4799,7 @@ impl App {
             let dir = if all_pages.iter().position(|&page|page==i).is_some_and(|index|index>current) {1.0}else{-1.0};
             self.go(i, dir);
         }
-        if center_clicked {
-            if self.control_center_open { self.control_center_open = false; self.workbench_return = false; self.controls.clear_input(); }
-            else { self.show_workbench(); }
-        }
+
     }
 
     #[cfg(feature="sdk-js")]
@@ -4839,8 +4900,8 @@ impl App {
         if page==4 && crate::sdk_spike::live_card(c){return;}
         match page {
             0 => self.page_music(c, env, cmds),
-            1 => self.page_focus(c, header, env),
-            2 => self.page_water(c, header, env),
+            FOCUS_PAGE | WATER_PAGE => {},
+            CONTROL_CENTER_PAGE => self.draw_control_center(c, env, cmds),
             3 => self.page_shelf(c, header, env, cmds),
             4 => {self.page_todo(c, env, cmds);
                 #[cfg(feature="sdk-js")]
@@ -4855,7 +4916,7 @@ impl App {
             8 => self.page_weather(c,&actions,env,cmds),
             BLUETOOTH_PAGE => self.page_wireless(c,env),
             CALENDAR_PAGE => self.page_calendar(c,header,env),
-            _ => self.page_settings(c),
+            _ => {},
         }
     }
 
@@ -4880,7 +4941,7 @@ impl App {
     // ---------------------------------------------------------------
     // 每帧推进：番茄钟、饮水提醒、跨天
     // ---------------------------------------------------------------
-    fn tick(&mut self, env: &Env, dt: f32, elapsed: f32) {
+    fn tick(&mut self, env: &Env, dt: f32, _elapsed: f32) {
         if self.toast.as_ref().is_some_and(|(_,at)|self.t-at>2.4){self.toast=None;}
         // 跳转后先用本地目标位置显示；播放器回报追上了、换歌了或超时就交还真实位置。
         let seek_done=self.music_seek_ui.as_ref().is_some_and(|(target,title)|{
@@ -4889,51 +4950,13 @@ impl App {
         });
         if seek_done {self.music_seek_ui=None;}
         if self.music_restart_at.is_some_and(|at|self.t>=at+1.5){self.music_restart_at=None;}
-        if env.today != self.today {
-            self.today = env.today.clone();
-            self.water = model::Water::load(&env.today);
-            self.last_drink=None;
-            self.water_ml = self.water.drunk_ml as f32;
-            self.water_ring.snap(self.water.percent() / 100.0);
-        }
-        #[cfg(feature="sdk-js")]
-        let mut focus_finished=None;
-        if self.pomo.running && !self.module_on(FOCUS_PAGE) {self.pomo.running=false;}
-        if self.pomo.running {
-            self.pomo.remaining -= elapsed;
-            if self.pomo.remaining <= 0.0 {
-                let next = match self.pomo.phase {
-                    Phase::Focus => {
-                        #[cfg(feature="sdk-js")]
-                        {focus_finished=Some(self.pomo.configured_minutes);}
-                        self.pet.react(PetState::Happy);
-                        Phase::Rest
-                    }
-                    Phase::Rest => Phase::Focus,
-                };
-                self.pomo.phase = next;
-                self.pomo.reset_remaining(self.phase_secs(next));
-                self.pomo.running = false;
-                let reminder = match next {
-                    Phase::Focus => crate::tr!("该专注时间了", "Time to focus"),
-                    Phase::Rest => crate::tr!("该休息了", "Time for a break"),
-                };
-                self.alert("专注计时", reminder, 1, true);
-            }
-        }
+        if env.today != self.today { self.today = env.today.clone(); }
+        self.pomo.running = false;
         self.ring_shown.target = (self.pomo.remaining / self.phase_secs(self.pomo.phase)).clamp(0.0, 1.0);
         self.ring_shown.step(dt);
         self.reset_spin.step(dt);
         self.todo_pop.step(dt);
 
-        if self.module_on(WATER_PAGE) && self.water.remind && !self.health_pending[HealthReminder::Water as usize] && self.water.percent() < 100.0 && self.remind_window(env) && self.t - self.last_reminder >= self.settings.water_minutes as f64 * 60.0 {
-            self.alert("喝水时间到了", crate::tr!("休息一下，喝 {} ml 水吧", "Take a break and drink {} mL of water"; self.settings.serving_ml), 2, true);
-        }
-        // 专注阶段不打断，等专注结束（通常正好进入休息）再提醒。
-        let focusing = self.pomo.running && self.pomo.phase == Phase::Focus;
-        if self.module_on(WATER_PAGE) && self.settings.sit_remind && !self.health_pending[HealthReminder::Sit as usize] && !focusing && self.remind_window(env) && self.t >= self.sit_due() {
-            self.alert(SIT_TITLE, crate::tr!("起来走走，休息一下", "Get up and take a short walk"), 2, true);
-        }
         let now = format!("{} {}", env.today, env.clock.get(..5).unwrap_or("00:00"));
         let todo_on=self.module_on(TODO_PAGE);
         #[cfg(feature="sdk-js")]
@@ -4952,9 +4975,6 @@ impl App {
                 shown_page.is_some_and(|(shown, _)| shown == id)
                     || pins_visible && visible_pin_slots.iter().any(|&slot| pins[slot].plugin == id)
             });
-            if let Some(minutes)=focus_finished {
-                self.plugins.focus_finished(chrono::Utc::now().timestamp(),minutes,todo_on,calendar_on,quota_on);
-            }
             #[cfg(windows)]
             for notice in self.plugins.take_script_notices(self.settings.notifications,chrono::Utc::now().timestamp_millis()) {
                 self.receive_plugin_notice(notice);
