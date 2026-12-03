@@ -604,7 +604,7 @@ fn request(agent: &ureq::Agent, url: &str, cancel: &AtomicBool) -> Result<Vec<u8
     }
     let response = agent
         .get(url)
-        .set("User-Agent", "Daozai/0.6.73 MarketWatch")
+        .set("User-Agent", concat!("Daozai/", env!("CARGO_PKG_VERSION"), " MarketWatch"))
         .call()
         .map_err(|error| match error {
             ureq::Error::Status(status, _) => crate::tr!("行情服务返回 HTTP {status}", "Quote service returned HTTP {status}";),
