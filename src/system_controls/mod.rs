@@ -23,7 +23,9 @@ pub enum View {
     #[default]
     Home,
     Workbench,
-    AiAssistant,
+    Extras,
+    Interaction,
+    Market,
     Displays,
     Wifi,
     Memory,
@@ -279,7 +281,7 @@ impl State {
             View::Displays => vec![0],
             View::Wifi => vec![1],
             View::Memory | View::SystemMemory => vec![2],
-            View::Metrics | View::CaptureTools | View::FrameRate | View::Images | View::Workbench | View::AiAssistant => vec![],
+            View::Metrics | View::CaptureTools | View::FrameRate | View::Images | View::Workbench | View::Extras | View::Interaction | View::Market => vec![],
         };
         lanes
             .into_iter()
@@ -414,47 +416,6 @@ fn execute(action: Action) -> Result<Data, String> {
             "This feature requires Windows"
         )
         .into())
-    }
-}
-
-/// Synchronous narrow backend for the assistant's own correlated worker.
-/// It never observes or consumes a control-center lane's completion events.
-pub(crate) fn read_displays_checked() -> Result<Vec<Display>, String> {
-    #[cfg(windows)]
-    return brightness::read();
-    #[cfg(not(windows))]
-    Err("显示器状态读取仅支持 Windows".into())
-}
-
-pub(crate) fn set_brightness_checked(id: &str, percent: u32) -> Result<Display, String> {
-    if percent > 100 {
-        return Err("亮度必须在 0–100 之间".into());
-    }
-    #[cfg(windows)]
-    {
-        let current = brightness::read()?
-            .into_iter()
-            .find(|display| display.id == id)
-            .ok_or("显示器已断开，请重新读取状态并生成计划")?;
-        if current.level.is_none() {
-            return Err("此显示器无法读取或设置亮度".into());
-        }
-        brightness::set(id, percent)
-            .map_err(|error| format!("亮度设置请求失败，请核对显示器状态：{error}"))?;
-        let observed = brightness::read()
-            .map_err(|error| format!("亮度设置请求已发送，但读回失败：{error}"))?
-            .into_iter()
-            .find(|display| display.id == id)
-            .ok_or("亮度设置请求已发送，但显示器已断开，无法读回")?;
-        if observed.level.is_none() {
-            return Err("亮度设置请求已发送，但无法读回当前亮度".into());
-        }
-        Ok(observed)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = id;
-        Err("亮度设置仅支持 Windows".into())
     }
 }
 pub fn mib(bytes: u64) -> String {

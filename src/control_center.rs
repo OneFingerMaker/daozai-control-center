@@ -140,7 +140,12 @@ impl App {
             ) {
                 self.settings.frame_rate = rate;
                 self.settings.save();
-                self.say(format!("{} {} {}", crate::tr!("已保存", "Saved"), rate.fps(), crate::tr!("帧", "FPS")));
+                self.say(format!(
+                    "{} {} {}",
+                    crate::tr!("已保存", "Saved"),
+                    rate.fps(),
+                    crate::tr!("帧", "FPS")
+                ));
             }
         }
         line(
@@ -459,7 +464,11 @@ impl App {
                 cmds.push(Cmd::ToggleMute);
             }
             let track = c.hit_drag(
-                TRACK_X, 65.0 + offset_y, TRACK_W, 28.0, "control-center-volume",
+                TRACK_X,
+                65.0 + offset_y,
+                TRACK_W,
+                28.0,
+                "control-center-volume",
             );
             let requested = if c.live && (track.clicked() || track.dragged()) {
                 track.interact_pointer_pos().map(|p| {
@@ -527,7 +536,9 @@ impl App {
         let view = self.controls.view;
         let title = match view {
             View::Workbench => crate::tr!("工作台", "Workbench"),
-            View::AiAssistant => crate::tr!("AI 操作助手", "AI Assistant"),
+            View::Extras => crate::tr!("更多功能", "More tools"),
+            View::Interaction => crate::tr!("灵动交互", "Interaction"),
+            View::Market => crate::tr!("自选行情", "Market watch"),
             View::Home => crate::tr!("系统控制", "System controls"),
             View::Displays => crate::tr!("屏幕亮度", "Display brightness"),
             View::Wifi => "Wi-Fi",
@@ -553,17 +564,24 @@ impl App {
         }
         let back = c
             .hit(9.0, 6.0, 26.0, 25.0, "control-center-back")
-            .on_hover_text(if view == View::Images && self.image_tools.return_view == View::AiAssistant {
-                crate::tr!("返回 AI 助手", "Back to AI Assistant")
-            } else if view == View::Images && self.image_tools.return_view == View::Home {
-                crate::tr!("返回系统控制", "Back to system controls")
-            } else if matches!(view, View::Images | View::AiAssistant) || view == View::Home && self.workbench_return {
-                crate::tr!("返回工作台", "Back to Workbench")
-            } else if view == View::Home || view == View::Workbench {
-                crate::tr!("返回原页面", "Back to previous page")
-            } else if view == View::SystemMemory {
-                crate::tr!("返回内存优化", "Back to memory optimization")
-            } else { crate::tr!("返回系统控制", "Back to system controls") });
+            .on_hover_text(
+                if view == View::Images && self.image_tools.return_view == View::Home {
+                    crate::tr!("返回系统控制", "Back to system controls")
+                } else if view == View::Extras && self.workbench_return
+                    || view == View::Images
+                    || view == View::Home && self.workbench_return
+                {
+                    crate::tr!("返回工作台", "Back to Workbench")
+                } else if matches!(view, View::Market | View::Interaction) {
+                    crate::tr!("返回更多功能", "Back to more tools")
+                } else if view == View::Home || view == View::Workbench {
+                    crate::tr!("返回原页面", "Back to previous page")
+                } else if view == View::SystemMemory {
+                    crate::tr!("返回内存优化", "Back to memory optimization")
+                } else {
+                    crate::tr!("返回系统控制", "Back to system controls")
+                },
+            );
         paint::chevron(c, 21.0, 18.0, -1.0, 0.0, 0.0);
         if c.live && back.clicked() {
             if view == View::Workbench || (view == View::Home && !self.workbench_return) {
@@ -572,7 +590,9 @@ impl App {
             }
             self.controls.show(if view == View::Images {
                 self.image_tools.return_view
-            } else if self.workbench_return && matches!(view, View::Home | View::AiAssistant) {
+            } else if matches!(view, View::Market | View::Interaction) {
+                View::Extras
+            } else if self.workbench_return && matches!(view, View::Home | View::Extras) {
                 View::Workbench
             } else if view == View::SystemMemory {
                 View::Memory
@@ -581,10 +601,26 @@ impl App {
             });
             return;
         }
+        if matches!(view, View::Home | View::Workbench)
+            && button(
+                c,
+                if view == View::Home { 245.0 } else { 315.0 },
+                6.0,
+                61.0,
+                crate::tr!("更多功能", "More tools"),
+                "island-extras-entry",
+                true,
+            )
+        {
+            self.controls.show(View::Extras);
+            return;
+        }
         if view != View::Home {
             match view {
                 View::Workbench => self.draw_workbench(c, env, cmds),
-                View::AiAssistant => self.draw_ai_assistant(c, cmds),
+                View::Extras => self.draw_island_extras(c),
+                View::Interaction => self.draw_island_interaction(c),
+                View::Market => self.draw_market_watch(c, cmds),
                 View::Displays => self.control_displays(c, cmds),
                 View::Wifi => self.control_wifi(c, cmds),
                 View::Memory => self.control_memory(c, cmds),
@@ -678,7 +714,15 @@ impl App {
         ) {
             self.controls.show(View::Displays);
         }
-        if button(c, 284.0, 169.0, 92.0, crate::tr!("图片任务", "Images"), "control-image-tools", true) {
+        if button(
+            c,
+            284.0,
+            169.0,
+            92.0,
+            crate::tr!("图片任务", "Images"),
+            "control-image-tools",
+            true,
+        ) {
             self.show_image_tools();
         }
         self.control_brightness(c, 197.0, cmds);

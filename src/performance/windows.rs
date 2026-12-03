@@ -136,6 +136,7 @@ impl Sampler {
             // 处理器组超过一个（64 线程以上）时 cores 只含当前组，这里按全部逻辑处理器算。
             let threads = logical_processors().or_else(|| self.cores.as_ref().map(|c| c.len())).unwrap_or(1).max(1) as f64;
             let elapsed = self.processes.as_ref().map(|(at, _)| now.duration_since(*at).as_secs_f64());
+            r.process_rates_ready = elapsed.is_some_and(|secs| secs > 0. && secs <= 5.);
             let mut programs: HashMap<String, Process> = HashMap::new();
             let mut biggest: HashMap<String, u64> = HashMap::new();
             let mut times = HashMap::with_capacity(table.len());

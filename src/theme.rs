@@ -250,7 +250,13 @@ fn build_fonts()->FontDefinitions {
         Some(key)
     };
 
-    let builtin = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    let mut builtin = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    // 内置比例字体缺少部分箭头，最后沿用内置等宽字体的符号字形。
+    if let Some(symbols) = fonts.families.get(&FontFamily::Monospace) {
+        for name in symbols {
+            if !builtin.contains(name) { builtin.push(name.clone()); }
+        }
+    }
     let families = [
         FontFamily::Proportional,
         FontFamily::Name("semibold".into()),

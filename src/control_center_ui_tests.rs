@@ -468,11 +468,16 @@ fn control_center_system_cleanup_requires_explicit_click_and_keeps_original_navi
         .all(|cmd| !matches!(cmd, Cmd::Control(Action::SystemTrim(_)))));
     h.frame(vec![]);
     for duplicate in ["control-system-cache", "control-system-both"] {
-        assert!(h.ctx.read_response(eframe::egui::Id::new(("card", true, duplicate))).is_none());
+        assert!(h
+            .ctx
+            .read_response(eframe::egui::Id::new(("card", true, duplicate)))
+            .is_none());
     }
     h.cmds.clear();
     click_control(&mut h, "control-system-standby");
-    assert!(h.cmds.contains(&Cmd::Control(Action::SystemTrim(Selection::Standby))));
+    assert!(h
+        .cmds
+        .contains(&Cmd::Control(Action::SystemTrim(Selection::Standby))));
     h.app.controls.busy[2] = true;
     h.cmds.clear();
     click_control(&mut h, "control-system-standby");
@@ -692,7 +697,9 @@ fn control_center_new_controls_fit_all_docks_and_render_device_previews() {
                     "workbench-system-controls",
                     "workbench-tasks",
                 ],
-                View::AiAssistant => &["ai-generate"],
+                View::Extras => &["extras-interaction", "extras-market"],
+                View::Interaction => &["island-liquid-toggle", "island-press-toggle"],
+                View::Market => &[],
                 View::Displays => &["control-displays-refresh", "control-center-brightness"],
                 View::Wifi => &[
                     "control-wifi-location",
@@ -705,10 +712,7 @@ fn control_center_new_controls_fit_all_docks_and_render_device_previews() {
                     "control-memory-refresh",
                     "control-memory-system",
                 ],
-                View::SystemMemory => &[
-                    "control-system-standby",
-                    "control-system-refresh",
-                ],
+                View::SystemMemory => &["control-system-standby", "control-system-refresh"],
                 View::CaptureTools => &["capture-save"],
                 View::FrameRate => &[],
                 View::Metrics => &[],

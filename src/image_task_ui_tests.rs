@@ -105,6 +105,10 @@ fn named_texture(h: &H, name: &str) -> egui::TextureId {
 }
 
 pub(super) fn optional_preview(h: &H, name: &str, output: Option<&OutputImage>) {
+    optional_preview_region(h,name,output,h.hit);
+}
+
+pub(super) fn optional_preview_region(h: &H, name: &str, output: Option<&OutputImage>, capture:Rect) {
     let Some(directory) = std::env::var_os("DAOZAI_IMAGE_PREVIEW_DIR") else {
         return;
     };
@@ -174,7 +178,7 @@ pub(super) fn optional_preview(h: &H, name: &str, output: Option<&OutputImage>) 
     let mut rgba = Vec::new();
     raster.to_rgba8(&mut rgba);
     let image = image::RgbaImage::from_raw(width, height, rgba).unwrap();
-    let bounds = h.hit.expand(8.0).intersect(Rect::from_min_size(
+    let bounds = capture.expand(8.0).intersect(Rect::from_min_size(
         Pos2::ZERO,
         Vec2::new(crate::app::CANVAS_W, crate::app::WIN_H),
     ));

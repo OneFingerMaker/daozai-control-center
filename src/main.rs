@@ -821,10 +821,9 @@ impl eframe::App for Shell {
                     }
                 }
             }
-            if self.native.is_none() { self.app.ai_overlay_unavailable(); }
             let capture_hidden = self.capture.is_some() || self.capture_rx.is_some() || self.capture_hidden_until.is_some_and(|at| Instant::now() < at);
             if capture_hidden { ctx.request_repaint_after(Duration::from_millis(if self.capture_rx.is_some() {100} else {16})); }
-            self.hidden=capture_hidden || self.app.ai_overlay_hidden() || !self.app.dragging_position() && daozai::display_layout::hide_for_fullscreen(self.app.settings.hide_fullscreen,self.fullscreen,daozai::display_layout::selected(&self.app.displays,&self.app.settings.display_id).map(|d|d.bounds));
+            self.hidden=capture_hidden || !self.app.dragging_position() && daozai::display_layout::hide_for_fullscreen(self.app.settings.hide_fullscreen,self.fullscreen,daozai::display_layout::selected(&self.app.displays,&self.app.settings.display_id).map(|d|d.bounds));
             // 毛玻璃：在岛体左右两侧和画布底边（都在窗口区域之外）取样，估计岛背后的明暗。
             if self.app.effective_skin().is_glass() && !self.hidden {
                 let sampler=self.backdrop.get_or_insert_with(daozai::backdrop::Sampler::start);
@@ -1146,7 +1145,6 @@ impl eframe::App for Shell {
             let (wait,timings)=native.update(region, hit, if self.hidden{None}else{out.notice_hit.map(r)},if self.hidden{None}else{out.file_drop_zone.map(r)},glass,out.blur,ppp, out.editing && !self.hidden, !self.hidden && out.expanded,if self.hidden {None}else{out.resident_clip.as_deref()});
             if self.hidden {
                 if let Some(request) = &mut self.capture { request.mark_hidden(Instant::now()); }
-                if self.app.ai_overlay_hidden() { self.app.ai_overlay_hidden_applied(); }
             }
             let repaint_start=Instant::now();
             if let Some(wait)=wait {
@@ -1274,12 +1272,6 @@ impl eframe::App for Shell {
                     #[cfg(windows)] match daozai::system::pick_files_for(daozai::tr!("选择图片（PNG、JPEG、WebP）", "Choose an image (PNG, JPEG, WebP)"), false) {
                         Ok(files)=>if !files.is_empty(){self.app.import_image_files(files);},
                         Err(e)=>self.app.say(daozai::tr!("无法选择图片：{}", "Could not select the image: {}";e.code())),
-                    }
-                },
-                Cmd::ChooseAiProgram=>{
-                    #[cfg(windows)] match daozai::system::pick_files_for(daozai::tr!("选择 Codex CLI 程序（codex.exe）", "Choose Codex CLI (codex.exe)"), false) {
-                        Ok(files)=>if let Some(path)=files.into_iter().next(){self.app.ai_program_selected(path);},
-                        Err(e)=>self.app.say(daozai::tr!("无法选择 Codex 程序：{}", "Could not choose Codex: {}";e.code())),
                     }
                 },
                 Cmd::DragFile(p)=>{

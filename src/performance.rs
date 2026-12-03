@@ -251,6 +251,8 @@ pub(crate) struct Reading {
     pub by_cpu: Vec<Process>,
     pub by_memory: Vec<Process>,
     pub by_io: Vec<Process>,
+    /// 成功完成两次有效间隔的进程采样；此时空排行也是本轮有效结果。
+    pub process_rates_ready: bool,
     pub volumes: Vec<Volume>,
 }
 /// 详情列表最多列几名程序：总览只看前四，CPU、内存详情可以滚动看完这些。
@@ -267,7 +269,7 @@ impl Reading {
     /// 程序排行、内存构成和分区只在展开页显示时才统计。岛收起后、或刚展开还没算出新一轮时，
     /// 沿用上一次的结果，展开时列表直接就在，下一秒再换成新的，不会每次从空白加载。
     pub fn keep_lists(&mut self, previous: Reading) {
-        if self.by_memory.is_empty() {
+        if self.by_memory.is_empty() && !self.process_rates_ready {
             self.by_memory = previous.by_memory;
             self.by_cpu = previous.by_cpu;
             self.by_io = previous.by_io;
@@ -276,7 +278,7 @@ impl Reading {
             if self.volumes.is_empty() {
                 self.volumes = previous.volumes;
             }
-        } else if self.by_cpu.is_empty() && self.by_io.is_empty() {
+        } else if !self.process_rates_ready && self.by_cpu.is_empty() && self.by_io.is_empty() {
             // 刚开始统计的第一秒只有内存，CPU 和读写要两次采样才算得出。
             self.by_cpu = previous.by_cpu;
             self.by_io = previous.by_io;
@@ -595,4 +597,85 @@ fn cpu_power_holds_through_a_gap_without_refreshing_its_expiry() {
     assert_eq!(last.value(t + Duration::from_secs(3)), None);
     last.observe(t + Duration::from_secs(4), Some(16.5));
     assert_eq!(last.value(t + Duration::from_secs(4)), Some(16.5));
+}
+
+#[cfg(test)]
+#[test]
+fn fresh_empty_process_rankings_do_not_restore_previous_activity() {
+    let previous = Reading {
+        by_cpu: vec![Process {
+            name: "finished-worker.exe".into(),
+            cpu: 70.,
+            ..Default::default()
+        }],
+        by_io: vec![Process {
+            name: "finished-worker.exe".into(),
+            io: 1048576.,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut fresh = Reading {
+        by_memory: vec![Process {
+            name: "idle-worker.exe".into(),
+            memory: 1024,
+            ..Default::default()
+        }],
+        process_rates_ready: true,
+        ..Default::default()
+    };
+
+    fresh.keep_lists(previous);
+
+    assert!(fresh.by_cpu.is_empty(), "a fresh idle sample must clear old CPU activity");
+    assert!(fresh.by_io.is_empty(), "a fresh idle sample must clear old I/O activity");
+    assert_eq!(fresh.by_memory[0].name, "idle-worker.exe");
+}
+
+#[cfg(test)]
+#[test]
+fn process_rankings_keep_previous_activity_until_rates_are_ready() {
+    let program = Process {
+        name: "previous-worker.exe".into(),
+        cpu: 25.,
+        io: 2048.,
+        memory: 1024,
+        ..Default::default()
+    };
+    let previous = Reading {
+        by_cpu: vec![program.clone()],
+        by_memory: vec![program.clone()],
+        by_io: vec![program],
+        process_rates_ready: true,
+        ..Default::default()
+    };
+    let mut collapsed = Reading::default();
+    collapsed.keep_lists(previous.clone());
+    assert_eq!(collapsed.by_cpu, previous.by_cpu);
+    assert_eq!(collapsed.by_io, previous.by_io);
+    assert_eq!(collapsed.by_memory, previous.by_memory);
+    assert!(!collapsed.process_rates_ready);
+
+    let mut warming = Reading {
+        by_memory: vec![Process {
+            name: "current-worker.exe".into(),
+            memory: 2048,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    warming.keep_lists(previous.clone());
+    assert_eq!(warming.by_cpu, previous.by_cpu);
+    assert_eq!(warming.by_io, previous.by_io);
+    assert_eq!(warming.by_memory[0].name, "current-worker.exe");
+    assert!(!warming.process_rates_ready);
+
+    let mut empty = Reading {
+        process_rates_ready: true,
+        ..Default::default()
+    };
+    empty.keep_lists(previous);
+    assert!(empty.by_cpu.is_empty());
+    assert!(empty.by_io.is_empty());
+    assert!(empty.by_memory.is_empty());
 }
