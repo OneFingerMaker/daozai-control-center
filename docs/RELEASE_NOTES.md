@@ -4,7 +4,9 @@
 
 ## v1.0.0 · 首个正式版 — 2026-12-03
 
-本次按确认从 `main` 构建 Windows x64 正式版，安装包与免安装包使用独立的 `v1.0.0` 标签。发布结果、源码和校验记录将在构建成功后补齐。
+[下载安装](https://github.com/OneFingerMaker/daozai-control-center/releases/tag/v1.0.0) · [源码 30991e9](https://github.com/OneFingerMaker/daozai-control-center/commit/30991e9115eb90e9e6cf1aab14eb000ee439bbfe) · [构建与验证记录](https://github.com/OneFingerMaker/daozai-control-center/actions/runs/47070392408)
+
+已按确认从 `main` 构建并发布，标记为最新正式版；仓库公开，默认分支为 `main`。发布工作流已重新停用，后续出包仍需对应确认。
 
 <!-- release-notes:start -->
 **Daozai Control Center 首个正式版。** 在已合入的 v0.6.75 基础上整理发布渠道，保留现有功能、安装位置、配置与插件体系。
@@ -21,6 +23,15 @@
 
 程序尚未做代码签名。Windows 11 任务栏模式与封面取色默认关闭；真实任务栏 UIA、自动隐藏、多屏 DPI、Explorer 重启、截图排除及硬件控制仍需设备验证，自动检查不替代这些验收。区域录屏需要 Windows 11 与支持录屏的新版截图工具。详见[使用指南](https://github.com/OneFingerMaker/daozai-control-center/blob/main/docs/USAGE.md)。
 <!-- release-notes:end -->
+
+### v1.0.0 发布验证
+
+- Windows MSVC 全目标测试 **2110 项通过、0 项失败、154 项按需检查未运行**；其中库测试 2071 项通过、153 项按需未运行。另 4 项 HTTP 代理格式检查通过。
+- 正式构建、诊断归档、实际安装包与免安装包一致性、安装升级卸载及安装后管理员内存清理检查通过。
+- 本地完整库回归 1494 项通过、0 项失败、85 项按需未运行；Windows 全功能测试代码检查、更新模块 20 项定向检查和独立审查通过。发布后另行执行本仓库正式更新接口在线检查，1 项通过。
+- 实际下载五份发布附件，安装器及 ZIP 的大小和 SHA-256 与校验文件及 GitHub 资产摘要一致，ZIP 完整性通过。版本标签、`BUILD-INFO.txt` 与构建记录均指向 `30991e9115eb90e9e6cf1aab14eb000ee439bbfe`，版本 `1.0.0`、渠道 `stable`。
+
+[下载校验文件](https://github.com/OneFingerMaker/daozai-control-center/releases/download/v1.0.0/SHA256SUMS.txt)。上述结果不代表真实任务栏 UIA、自动隐藏、混合 DPI、Explorer 重启、截图排除或显示器／无线硬件已完成用户设备验收。
 
 ## Windows 测试版 v0.6.75（#9.1） — 2026-12-03
 
