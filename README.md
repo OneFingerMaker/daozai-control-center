@@ -10,16 +10,17 @@
 
 | 版本 | 已包含的内容 |
 | --- | --- |
-| [当前测试版：v0.6.74（#8.1）](https://github.com/OneFingerMaker/daozai-control-center/releases/tag/windows-test-8-1) | 控制中心、音量、亮度、Wi-Fi、截图录屏、实时性能曲线，以及可排序的工作台与托盘入口、图片编辑与后台任务、液态交互、图片剪贴板、A 股／美股行情、系统内存优化、自定义磨砂配色、30 / 60 / 120 帧设置与兼容渲染最高 60 帧优化 |
+| [当前测试版：v0.6.75（#9.1）](https://github.com/OneFingerMaker/daozai-control-center/releases/tag/windows-test-9-1) | 新增功能总览、应用通知隐私、通知中心与验证码复制、音乐卡片和封面取色、可选 Windows 11 任务栏模式；保留控制中心、图片任务、性能曲线和原有功能 |
+| [上一测试版：v0.6.74（#8.1）](https://github.com/OneFingerMaker/daozai-control-center/releases/tag/windows-test-8-1) | 控制中心、音量、亮度、Wi-Fi、截图录屏、实时性能曲线，以及可排序的工作台与托盘入口、图片编辑与后台任务、液态交互、图片剪贴板、A 股／美股行情、系统内存优化、自定义磨砂配色、30 / 60 / 120 帧设置与兼容渲染最高 60 帧优化 |
 | [历史测试版：#4.1](https://github.com/OneFingerMaker/daozai-control-center/releases/tag/windows-test-4-1) | 早期控制中心、系统控制与截图录屏；不包含 v0.6.74 新增的工作台、图片流程和交互模块 |
 
-上表对应已发布的 **v0.6.74 Windows 测试版**。安装版为 `Daozai-Setup-v0.6.74-x64.exe`，免安装版为 `Daozai-v0.6.74-windows-x64.zip`。请结合 Release 标签和随包的 `BUILD-INFO.txt` 核对批次；更新范围与实际验证结果见[发布说明](docs/RELEASE_NOTES.md)。硬件效果、透明显示与跨应用操作仍需在用户的 Windows 设备上验收。
+当前安装版为 `Daozai-Setup-v0.6.75-x64.exe`，免安装版为 `Daozai-v0.6.75-windows-x64.zip`。本次批次为 #9.1，源码 `5a07bcf`，随包提供 `BUILD-INFO.txt` 与 `SHA256SUMS.txt`。Windows 全目标测试、安装升级卸载、诊断及包检查通过，下载后校验通过；硬件、原生任务栏和跨应用效果仍需用户设备验收。完整记录见[发布说明](docs/RELEASE_NOTES.md)。
 
-## 本次 v0.6.75：通知、音乐与任务栏体验
+## v0.6.75 新增：通知、音乐与任务栏体验
 
 参考 [DotIsle 5.2 视频](https://www.bilibili.com/video/BV1Ph1AzUEbi/)与[官方项目](https://github.com/Heiamer/DotIsle)，从现有功能开始逐步改进。本轮增加岛内功能总览，在「设置 → 外观」直接调整展开方式和暂停／恢复，并为收到过 Windows 通知的应用分别设置接收和正文隐私。
 
-以下改动已合入 `main`，纳入本次获准构建的 v0.6.75 测试版；下载资产和实际构建结果以发布页为准。具体操作见[使用指南](docs/USAGE.md)，阶段与后续方向见[渐进优化说明](docs/DOTISLE_MIGRATION.md)。
+以下改动已合入 `main` 并包含于 [v0.6.75 测试包](https://github.com/OneFingerMaker/daozai-control-center/releases/tag/windows-test-9-1)。具体操作见[使用指南](docs/USAGE.md)，阶段与后续方向见[渐进优化说明](docs/DOTISLE_MIGRATION.md)。
 
 第二阶段补齐[通知中心](docs/NOTIFICATION_CENTER.md)：最近 50 条本次运行记录、按来源筛选、已读和详情；系统通知验证码可在弹窗或列表一键复制，遵循应用隐私和本地复制时限。岛内勿扰暂停弹窗和提示音，通知仍进入中心，关闭后不补弹旧提醒。现有邮件验证码、聊天账号和插件操作保持原入口。
 

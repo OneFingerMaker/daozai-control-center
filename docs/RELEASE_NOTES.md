@@ -2,13 +2,15 @@
 
 这里记录本仓库的 Windows 测试版。[功能与使用说明](USAGE.md)解释操作方式；[上游更新记录](../CHANGELOG.md)保留岛仔原版历史。
 
-目前最新已发布包为 [Windows 测试版 v0.6.74（#8.1）](https://github.com/OneFingerMaker/daozai-control-center/releases/tag/windows-test-8-1)。安装包内显示版本 `v0.6.74`；请结合 Release 标签和 `BUILD-INFO.txt` 核对测试批次。完整更新与实际验证记录见下方对应历史条目。
+目前最新已发布包为 [Windows 测试版 v0.6.75（#9.1）](https://github.com/OneFingerMaker/daozai-control-center/releases/tag/windows-test-9-1)。安装包内显示版本 `v0.6.75`；请结合 Release 标签和 `BUILD-INFO.txt` 核对批次。
 
-## v0.6.75：功能入口、通知中心、音乐材质与任务栏模式（构建中）
+## Windows 测试版 v0.6.75（#9.1） — 2026-12-03
 
-本轮参考 DotIsle 的通知隐私、音乐层次与直接操作体验，在现有 Rust／egui 界面逐步改进。以下功能已验收并合入 `main`，纳入本次获准构建的 v0.6.75 测试版；实际下载资产与 Windows 构建结果以发布页为准。参考范围与后续方向见[渐进优化说明](DOTISLE_MIGRATION.md)。
+[下载安装](https://github.com/OneFingerMaker/daozai-control-center/releases/tag/windows-test-9-1) · [源码 5a07bcf](https://github.com/OneFingerMaker/daozai-control-center/commit/5a07bcfad1216a80549e7c1993a12e26296e6a6a) · [构建与验证记录](https://github.com/OneFingerMaker/daozai-control-center/actions/runs/47059599594)
 
-本次已获用户明确授权，从 `main` 手动构建并发布 Windows 测试包；执行结束后重新停用工作流。后续每次出包仍须获得对应确认。
+本轮参考 DotIsle 的通知隐私、音乐层次与直接操作体验，在现有 Rust／egui 界面逐步改进。以下功能已验收并合入 `main`，已包含于本次 v0.6.75 测试包。参考范围与后续方向见[渐进优化说明](DOTISLE_MIGRATION.md)。
+
+本次已按用户确认从 `main` 手动构建发布；工作流已重新停用，后续每次出包仍须获得对应确认。
 
 <!-- release-notes:start -->
 - **功能总览**：展开岛体后从左下角网格按钮一次选择已启用的内置或插件页面，沿用保存顺序；支持翻页、返回和 Esc 取消，原有左右切页和可选快捷栏保留。
@@ -30,6 +32,13 @@
 
 重点测试：任务栏歌词／摘要、悬停播控和详情；任务栏收起、空间不足及锁屏后的隐藏恢复；四边停靠、系统控制、原音乐／歌词、通知中心、图片任务与插件。完整步骤见[任务栏模式指南](TASKBAR_MODE.md)。
 <!-- release-notes:end -->
+
+### 本次 Windows 发布验证
+
+Windows MSVC 全目标测试共 2112 项通过、0 项失败，154 项按需测试未运行；其中库测试 2073 项通过、153 项按需未运行。另 4 项 HTTP 代理格式检查通过。正式发布构建、诊断归档、实际安装包及免安装包检查、安装升级卸载检查均通过。
+
+下载后的安装器与 ZIP 已分别核对 SHA-256，与 SHA256SUMS.txt 及 Release 资产摘要一致；ZIP 完整性检查通过。BUILD-INFO.txt 的源码为 `5a07bcfad1216a80549e7c1993a12e26296e6a6a`，构建记录与本次 #9.1 匹配。上述自动检查不代表真实任务栏 UIA、自动隐藏、混合 DPI、Explorer 重启及用户设备输入／截图效果已完成验收。
+
 
 ### 阶段开发验证（发布前历史）
 
