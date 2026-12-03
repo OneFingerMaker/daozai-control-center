@@ -6,6 +6,10 @@ mod island_customization;
 mod control_center;
 #[path="workbench_ui_tests.rs"]
 mod workbench;
+#[path="island_experience_ui_tests.rs"]
+mod island_experience;
+#[path="clipboard_history_ui_tests.rs"]
+mod clipboard_history;
 #[path="messenger/ui_tests.rs"]
 mod enterprise_messenger;
 #[path="calendar/ui_compatibility_tests.rs"]

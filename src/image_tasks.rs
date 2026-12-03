@@ -281,7 +281,7 @@ impl ImageTasks {
         Self::with_output_dir(crate::model::config_dir().join("image-results"))
     }
 
-    pub(crate) fn with_output_dir(output_dir: PathBuf) -> Self {
+    fn with_output_dir(output_dir: PathBuf) -> Self {
         let (sender, receiver) = mpsc::sync_channel(QUEUE_CAPACITY);
         let state = Arc::new(Mutex::new(State::default()));
         let worker_state = state.clone();

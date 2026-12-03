@@ -149,51 +149,6 @@ unsafe fn audio_device() -> Result<IMMDevice> {    thread_local! {static INITIAL
     })
 }
 unsafe fn audio() -> Result<IAudioEndpointVolume> {audio_device()?.Activate(CLSCTX_ALL,None)}
-
-/// Audio operations used by the local assistant report device errors and read
-/// back the same endpoint. The existing slider keeps its clamping behaviour.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct AudioStatus {
-    pub percent: u32,
-    pub muted: bool,
-}
-
-unsafe fn audio_status(a: &IAudioEndpointVolume) -> Result<AudioStatus> {
-    Ok(AudioStatus {
-        percent: (a.GetMasterVolumeLevelScalar()? * 100.0).round().clamp(0.0, 100.0) as u32,
-        muted: a.GetMute()?.as_bool(),
-    })
-}
-
-pub(crate) fn audio_status_checked() -> std::result::Result<AudioStatus, String> {
-    unsafe {
-        let a = audio().map_err(|error| format!("无法访问当前音频设备：{error}"))?;
-        audio_status(&a).map_err(|error| format!("无法读取音频状态：{error}"))
-    }
-}
-
-pub(crate) fn set_volume_checked(percent: u32) -> std::result::Result<AudioStatus, String> {
-    if percent > 100 {
-        return Err("音量必须在 0–100 之间".into());
-    }
-    unsafe {
-        let a = audio().map_err(|error| format!("无法访问当前音频设备：{error}"))?;
-        a.SetMasterVolumeLevelScalar(percent as f32 / 100.0, std::ptr::null())
-            .map_err(|error| format!("音量设置请求失败，请核对设备状态：{error}"))?;
-        a.SetMute(false, std::ptr::null())
-            .map_err(|error| format!("音量设置请求已发送，但解除静音失败：{error}"))?;
-        audio_status(&a).map_err(|error| format!("音量与解除静音请求已发送，但读回失败：{error}"))
-    }
-}
-
-pub(crate) fn set_mute_checked(muted: bool) -> std::result::Result<AudioStatus, String> {
-    unsafe {
-        let a = audio().map_err(|error| format!("无法访问当前音频设备：{error}"))?;
-        a.SetMute(muted, std::ptr::null())
-            .map_err(|error| format!("静音设置请求失败，请核对设备状态：{error}"))?;
-        audio_status(&a).map_err(|error| format!("静音设置请求已发送，但读回失败：{error}"))
-    }
-}
 /// 设置主音量（0..100）；同时解除静音，拖动音量条时立刻能听到。
 #[cfg(windows)]
 pub fn set_volume(percent: u32) {

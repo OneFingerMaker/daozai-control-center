@@ -1,6 +1,8 @@
 use super::{ENV_LOCK, H};
 use crate::{
-    app::{Cmd, CALENDAR_PAGE, CONTROL_CENTER_PAGE, QUOTA_PAGE, SHELF_PAGE, TODO_PAGE, WEATHER_PAGE},
+    app::{
+        Cmd, CALENDAR_PAGE, CONTROL_CENTER_PAGE, QUOTA_PAGE, SHELF_PAGE, TODO_PAGE, WEATHER_PAGE,
+    },
     image_task_ui::{Row, Tab},
     image_tasks::{OutputFormat, OutputImage, Redaction, TaskResult, TaskStatus},
     model::{Dock, Skin},
@@ -67,7 +69,10 @@ fn workbench_follows_page_order_and_keeps_the_active_shortcut_selected() {
     h.app.settings.visible_pages[WEATHER_PAGE] = true;
     h.app.settings.visible_pages[CONTROL_CENTER_PAGE] = true;
     h.app.settings.visible_pages[SHELF_PAGE] = true;
-    h.app.settings.page_order.swap(SHELF_PAGE, CONTROL_CENTER_PAGE);
+    h.app
+        .settings
+        .page_order
+        .swap(SHELF_PAGE, CONTROL_CENTER_PAGE);
     h.app.show_page(WEATHER_PAGE);
     let navigation_point = H::local(200.0, 60.0);
     h.hover(navigation_point, 0.8);
@@ -123,99 +128,6 @@ fn workbench_image_and_task_routes_return_without_changing_original_navigation()
     }
     assert_eq!(h.app.settings.page_order, page_order);
     assert_eq!(h.app.settings.visible_pages, visible_pages);
-}
-
-#[test]
-fn workbench_ai_assistant_and_image_editor_keep_their_return_paths() {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut h = H::new();
-    h.app.show_page(WEATHER_PAGE);
-    let order = h.app.settings.page_order;
-    open_workbench(&mut h);
-    click_control(&mut h, "workbench-ai-assistant");
-    assert_eq!(h.app.controls.view, View::AiAssistant);
-    assert!(!h.app.ai_tools.pending());
-    assert!(!h.app.ai_tools.badge().is_some());
-    click_control(&mut h, "ai-image-tools");
-    assert_eq!(h.app.controls.view, View::Images);
-    click_control(&mut h, "control-center-back");
-    assert_eq!(h.app.controls.view, View::AiAssistant);
-    click_control(&mut h, "control-center-back");
-    assert_eq!(h.app.controls.view, View::Workbench);
-    click_control(&mut h, "control-center-back");
-    assert!(!h.app.control_center_open);
-    assert_eq!(h.app.page(), WEATHER_PAGE);
-    assert_eq!(h.app.settings.page_order, order);
-}
-
-#[test]
-fn workbench_ai_ready_badge_routes_to_assistant_on_every_dock_without_starting() {
-    use crate::ai_assistant_ui::test_support;
-    use crate::bar_layout::{ResidentItem, CLOCK, DEFAULT_ORDER, IMAGE_TASKS};
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    for dock in Dock::ALL {
-        let mut h = H::new();
-        h.app.settings.pet = false;
-        h.app.settings.notifications = false;
-        h.app.settings.dock = dock;
-        h.app.settings.page_order.rotate_left(3);
-        h.app.show_page(WEATHER_PAGE);
-        h.app.collapse_for_capture();
-        h.app.ai_tools = test_support::ready_state();
-        let resident_order: Vec<ResidentItem> = [IMAGE_TASKS, CLOCK]
-            .into_iter()
-            .chain(DEFAULT_ORDER.into_iter().filter(|slot| ![IMAGE_TASKS, CLOCK].contains(slot)))
-            .map(Into::into)
-            .collect();
-        h.app.settings.resident_order = resident_order.clone();
-        let page_order = h.app.settings.page_order;
-        let visible_pages = h.app.settings.visible_pages;
-        for _ in 0..100 {
-            super::frame_control_draw(&mut h, None, vec![]);
-        }
-        assert_eq!(h.app.background_task_badge().as_deref(), Some("AI 待开始"));
-        test_support::assert_waiting_for_start(&h.app.ai_tools);
-        assert!(!h.app.open && !h.app.control_center_open);
-        let response = h
-            .ctx
-            .read_response(Id::new(("card", true, "image-task-badge")))
-            .unwrap_or_else(|| panic!("{dock:?} must show the real AI ready badge"));
-        let size = if dock.is_side() {
-            egui::vec2(crate::side_dock::SIDE_W, crate::side_dock::SIDE_H)
-        } else {
-            egui::vec2(crate::app::WIN_W, crate::app::WIN_H)
-        };
-        assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains_rect(response.interact_rect));
-        assert!(response.interact_rect.width() > 18.0 && response.interact_rect.height() > 18.0);
-        assert!(h.shapes.iter().any(|shape| matches!(&shape.shape,
-            egui::Shape::Text(text) if text.galley.text().starts_with("AI")
-                && text.visual_bounding_rect().intersects(response.interact_rect)
-        )), "{dock:?} must render the AI label inside its actionable badge");
-        let point = response.interact_rect.center();
-        super::frame_control_draw(&mut h, Some(point), vec![egui::Event::PointerMoved(point)]);
-        for pressed in [true, false] {
-            super::frame_control_draw(
-                &mut h,
-                Some(point),
-                vec![egui::Event::PointerButton {
-                    pos: point,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: Default::default(),
-                }],
-            );
-        }
-        assert!(h.app.control_center_open, "{dock:?} badge must open AI tools");
-        assert_eq!(h.app.controls.view, View::AiAssistant);
-        for _ in 0..75 {
-            super::frame_control_draw(&mut h, Some(point), vec![]);
-        }
-        test_support::assert_waiting_for_start(&h.app.ai_tools);
-        assert_eq!(h.app.page(), CONTROL_CENTER_PAGE);
-        assert_eq!(h.app.settings.page_order, page_order);
-        assert_eq!(h.app.settings.visible_pages, visible_pages);
-        assert_eq!(h.app.settings.resident_order, resident_order);
-    }
 }
 
 #[test]
@@ -580,7 +492,6 @@ fn workbench_primary_controls_remain_visible_in_light_and_dark_skins_on_all_dock
             }
             for id in [
                 "workbench-images",
-                "workbench-ai-assistant",
                 "workbench-screenshot",
                 "workbench-recording",
                 "workbench-system-controls",
