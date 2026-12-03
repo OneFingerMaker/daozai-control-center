@@ -903,7 +903,6 @@ pub struct App {
     pub(crate) controls: crate::system_controls::State,
     pub(crate) image_tools: crate::image_task_ui::State,
     pub(crate) market:crate::market_watch::State,
-    pub(crate) subtitles:crate::live_subtitles::State,
     page_from: usize,
     #[cfg(feature="sdk-js")]
     status_pages: Vec<(String, String)>,
@@ -1181,7 +1180,6 @@ impl App {
             controls,
             image_tools: Default::default(),
             market: Default::default(),
-            subtitles: Default::default(),
             page_from: initial_page,
             #[cfg(feature="sdk-js")]
             status_pages,
@@ -2082,7 +2080,6 @@ impl App {
         if page==SHELF_PAGE {self.clipboard.set_enabled(self.clipboard_active());}
         if !visible {
             match page {
-                CONTROL_CENTER_PAGE => self.subtitles.stop(),
                 MAIL_PAGE=>self.close_mail_module(),
                 CALENDAR_PAGE=>{
                     self.calendar.view.loading=false;
@@ -2550,8 +2547,8 @@ impl App {
             return match self.controls.view {
                 crate::system_controls::View::Images=>crate::image_task_ui::HEIGHT,
                 crate::system_controls::View::Market=>crate::market_watch::HEIGHT,
-                crate::system_controls::View::Subtitles=>crate::live_subtitles::HEIGHT,
-                crate::system_controls::View::Extras|crate::system_controls::View::Interaction=>360.0,
+                crate::system_controls::View::Extras=>300.0,
+                crate::system_controls::View::Interaction=>360.0,
                 _=>crate::control_center::HEIGHT,
             };
         }
@@ -2586,8 +2583,6 @@ impl App {
         let ctx = ui.ctx().clone();
         self.poll_image_tasks(&ctx);
         self.market.poll(&ctx,self.control_center_open && self.open && self.controls.view==crate::system_controls::View::Market && !env.screen_locked && !env.fullscreen_hidden);
-        if env.screen_locked {self.subtitles.stop();}
-        self.subtitles.poll(&ctx,self.control_center_open && self.open && self.controls.view==crate::system_controls::View::Subtitles);
         #[cfg(feature="sdk-js")]
         {
             self.pet.expressions.set_sheets(self.plugins.appearance_pet());
@@ -3343,7 +3338,7 @@ impl App {
         let repaint_after=if pet_visible {
             repaint_after.min(self.pet.body_frame_delay().unwrap_or(std::time::Duration::MAX))
         } else { repaint_after };
-        let repaint_after = if self.image_tools.pending() || self.subtitles.pending() { repaint_after.min(Duration::from_millis(100)) } else { repaint_after };
+        let repaint_after = if self.image_tools.pending() { repaint_after.min(Duration::from_millis(100)) } else { repaint_after };
         let repaint_after = if env.screen_locked || env.fullscreen_hidden {Duration::from_secs(1)} else {repaint_after.max(self.frame_interval())};
         cmds.append(&mut self.pending);
         let next_hit=if side {self.side_hit_rect(win,self.progress(),self.page_height.pos).translate(offset)} else {orient(self.hit_rect(cx,top,self.progress())).translate(liquid_offset)};

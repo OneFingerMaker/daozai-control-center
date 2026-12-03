@@ -697,9 +697,9 @@ fn control_center_new_controls_fit_all_docks_and_render_device_previews() {
                     "workbench-system-controls",
                     "workbench-tasks",
                 ],
-                View::Extras => &["extras-interaction", "extras-market", "extras-subtitles"],
+                View::Extras => &["extras-interaction", "extras-market"],
                 View::Interaction => &["island-liquid-toggle", "island-press-toggle"],
-                View::Market | View::Subtitles => &[],
+                View::Market => &[],
                 View::Displays => &["control-displays-refresh", "control-center-brightness"],
                 View::Wifi => &[
                     "control-wifi-location",

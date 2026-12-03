@@ -11,7 +11,7 @@
 | 版本 | 已包含的内容 |
 | --- | --- |
 | [已发布：Windows 测试版 #4.1](https://github.com/OneFingerMaker/daozai-control-center/releases/tag/windows-test-4-1) | 控制中心、音量、亮度、Wi-Fi、内存清理、系统或自定义截图/录屏、可选性能曲线与实时数据显示平滑 |
-| 当前源码：待验收、未出包 | 可排序的工作台与托盘入口、图片编辑与后台任务、液态交互、图片剪贴板、A 股／美股行情、本地日语字幕与单词本、系统内存优化、自定义磨砂配色，以及 30 / 60 / 120 帧设置与兼容渲染最高 60 帧优化 |
+| 当前源码：待验收、未出包 | 可排序的工作台与托盘入口、图片编辑与后台任务、液态交互、图片剪贴板、A 股／美股行情、系统内存优化、自定义磨砂配色，以及 30 / 60 / 120 帧设置与兼容渲染最高 60 帧优化 |
 
 **当前下载包尚不包含工作台、图片流程、本轮交互与新增模块、帧率选择或自定义磨砂配色。** 各测试包仍沿用 `v0.6.73` 文件名，请用 Release 标签和随包的 `BUILD-INFO.txt` 区分批次。具体变化见[发布说明](docs/RELEASE_NOTES.md)。
 
@@ -74,9 +74,8 @@
 - **灵动交互**：悬停、点击或保持展开；双击中间拖动把手暂停展开，点击岛旁“恢复”重新打开。拖动时出现液桥、拉细、断滴与回吸反馈，保留原四边吸附、多屏和居中磁吸；原有宠物表情增加按压反馈。五套主题继续保留。
 - **图片剪贴板**：文字与图片混排，缩略图、固定、删除与一键复制，本机保存。原文件置物架和图片处理保持可用。
 - **自选行情**：A 股／美股自选，最近价格、涨跌与真实同日分时；显示来源时间和延时状态，关闭页面停止新的自动查询。
-- **日语字幕与单词本**：系统播放声音经本机 Whisper 识别，再由本机 Ollama 模型翻译成中文；匹配词表、查询释义、保存单词，并手动同步 Anki。
 
-字幕需要事先安装并配置本机识别、翻译模型和可选词表、AnkiConnect；不会自动下载模型或监听麦克风。功能与数据边界见[灵动体验指南](docs/ISLAND_EXPERIENCE.md)。独立 AI 操作助手及其截图、键鼠自动执行入口已移除，原 AI 额度与 Codex 任务插件保留。
+功能与数据边界见[灵动体验指南](docs/ISLAND_EXPERIENCE.md)。独立 AI 操作助手及其截图、键鼠自动执行入口已移除，原 AI 额度与 Codex 任务插件保留。
 
 本轮外观和交互参考 [rWisland](https://github.com/AsamiAkito/wisland)，在现有 Rust／egui 架构内实现，未引入 PySide6 运行时。所有新增内容仍为待验收源码，尚未出包。
 
@@ -120,7 +119,7 @@
 ## 使用与开发文档
 
 - [功能与使用说明](docs/USAGE.md)：操作路径、账号连接和常见问题。
-- [灵动体验指南](docs/ISLAND_EXPERIENCE.md)：交互模式、图片剪贴板、自选行情、字幕与单词本。
+- [灵动体验指南](docs/ISLAND_EXPERIENCE.md)：交互模式、图片剪贴板、自选行情。
 - [本项目发布说明](docs/RELEASE_NOTES.md)：已发布批次、待出包功能与验证状态。
 - [后续功能建议](docs/PRODUCT_DIRECTIONS.md)：候选方向及首版范围。
 - [参与开发](CONTRIBUTING.md)：本地开发、代码导航与贡献方式。
@@ -151,7 +150,7 @@ cargo test --locked --all-targets --features record,sdk-js,sdk-material --target
 
 本项目基于 [Renly1994/xiaotang-daozai](https://github.com/Renly1994/xiaotang-daozai) 二次开发，起点为上游 `v0.6.73`（[`f133b4a`](https://github.com/Renly1994/xiaotang-daozai/commit/f133b4abb2974e5b2e7137b9ee7bc182fc3f03b3)）。感谢原作者及贡献者提供的桌面信息岛、系统适配、界面和插件基础；上游版本历史保留在 [CHANGELOG.md](CHANGELOG.md)。
 
-本仓库维护系统控制中心、截图/录屏工具配置、分级内存清理、实时数据显示优化、可配置帧率、图片处理与任务流程，以及液态交互、图片剪贴板、自选行情和本地字幕，并维护自己的使用文档和测试版发布记录。
+本仓库维护系统控制中心、截图/录屏工具配置、分级内存清理、实时数据显示优化、可配置帧率、图片处理与任务流程，以及液态交互、图片剪贴板和自选行情，并维护自己的使用文档和测试版发布记录。
 
 内存清理的分项设计参考 [Mem Reduct](https://github.com/henrypp/memreduct)，采用独立实现，未复制或嵌入其 GPL-3.0 代码。系统缓存调用 [SetSystemFileCacheSize](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-setsystemfilecachesize)，待机内存使用 Windows Native API，接口声明参考 [phnt](https://github.com/winsiderss/phnt/blob/master/ntexapi.h)。
 

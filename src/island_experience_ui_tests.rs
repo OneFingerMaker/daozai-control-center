@@ -125,6 +125,8 @@ fn extras_routes_return_to_workbench_without_renumbering_existing_pages() {
         egui::Shape::Text(text) if text.galley.text().contains("AI 操作助手"))));
     control(&mut h, "island-extras-entry");
     assert_eq!(h.app.controls.view, View::Extras);
+    let cursor = h.cursor;
+    settle(&mut h, cursor, 60);
     super::image_task_ui_tests::optional_preview(&h, "island-more-tools", None);
     for (entry, view, preview) in [
         (
@@ -133,7 +135,6 @@ fn extras_routes_return_to_workbench_without_renumbering_existing_pages() {
             "island-interaction",
         ),
         ("extras-market", View::Market, "market-empty"),
-        ("extras-subtitles", View::Subtitles, "subtitle-default"),
     ] {
         control(&mut h, entry);
         assert_eq!(h.app.controls.view, view);
@@ -142,10 +143,6 @@ fn extras_routes_return_to_workbench_without_renumbering_existing_pages() {
         assert!(
             !h.app.market.busy(),
             "market previews cannot make live HTTP requests"
-        );
-        assert!(
-            !h.app.subtitles.pending(),
-            "opening subtitles never starts listening"
         );
         super::image_task_ui_tests::optional_preview(&h, preview, None);
         control(&mut h, "control-center-back");

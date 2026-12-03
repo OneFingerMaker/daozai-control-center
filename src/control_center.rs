@@ -539,7 +539,6 @@ impl App {
             View::Extras => crate::tr!("更多功能", "More tools"),
             View::Interaction => crate::tr!("灵动交互", "Island interaction"),
             View::Market => crate::tr!("自选行情", "Market watch"),
-            View::Subtitles => crate::tr!("实时日语字幕", "Live Japanese subtitles"),
             View::Home => crate::tr!("系统控制", "System controls"),
             View::Displays => crate::tr!("屏幕亮度", "Display brightness"),
             View::Wifi => "Wi-Fi",
@@ -573,7 +572,7 @@ impl App {
                     || view == View::Home && self.workbench_return
                 {
                     crate::tr!("返回工作台", "Back to Workbench")
-                } else if matches!(view, View::Market | View::Interaction | View::Subtitles) {
+                } else if matches!(view, View::Market | View::Interaction) {
                     crate::tr!("返回更多功能", "Back to more tools")
                 } else if view == View::Home || view == View::Workbench {
                     crate::tr!("返回原页面", "Back to previous page")
@@ -591,7 +590,7 @@ impl App {
             }
             self.controls.show(if view == View::Images {
                 self.image_tools.return_view
-            } else if matches!(view, View::Market | View::Interaction | View::Subtitles) {
+            } else if matches!(view, View::Market | View::Interaction) {
                 View::Extras
             } else if self.workbench_return && matches!(view, View::Home | View::Extras) {
                 View::Workbench
@@ -622,7 +621,6 @@ impl App {
                 View::Extras => self.draw_island_extras(c),
                 View::Interaction => self.draw_island_interaction(c),
                 View::Market => self.draw_market_watch(c, cmds),
-                View::Subtitles => self.draw_live_subtitles(c, cmds),
                 View::Displays => self.control_displays(c, cmds),
                 View::Wifi => self.control_wifi(c, cmds),
                 View::Memory => self.control_memory(c, cmds),
