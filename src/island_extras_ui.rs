@@ -32,13 +32,6 @@ impl App {
                 "extras-market",
                 Some(View::Market),
             ),
-            (
-                3,
-                "日语字幕与单词本",
-                "系统声音、本机识别翻译、单词与 Anki",
-                "extras-subtitles",
-                Some(View::Subtitles),
-            ),
         ] {
             let y = 52. + index as f32 * 57.;
             let response = c
@@ -73,7 +66,7 @@ impl App {
         }
         c.text(
             43.,
-            304.,
+            247.,
             "原有播放、天气、通知与系统控制继续使用原入口",
             10.,
             W::Regular,

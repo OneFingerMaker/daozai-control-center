@@ -26,7 +26,6 @@ pub enum View {
     Extras,
     Interaction,
     Market,
-    Subtitles,
     Displays,
     Wifi,
     Memory,
@@ -282,7 +281,7 @@ impl State {
             View::Displays => vec![0],
             View::Wifi => vec![1],
             View::Memory | View::SystemMemory => vec![2],
-            View::Metrics | View::CaptureTools | View::FrameRate | View::Images | View::Workbench | View::Extras | View::Interaction | View::Market | View::Subtitles => vec![],
+            View::Metrics | View::CaptureTools | View::FrameRate | View::Images | View::Workbench | View::Extras | View::Interaction | View::Market => vec![],
         };
         lanes
             .into_iter()

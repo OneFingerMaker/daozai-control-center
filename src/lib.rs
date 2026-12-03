@@ -56,7 +56,6 @@ pub(crate) mod island_interaction;
 mod island_extras_ui;
 pub(crate) mod market_watch;
 mod market_watch_ui;
-pub(crate) mod live_subtitles;
 pub mod side_dock;
 mod task_picker;
 pub mod model;
