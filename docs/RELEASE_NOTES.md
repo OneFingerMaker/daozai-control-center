@@ -4,9 +4,9 @@
 
 目前最新已发布包为 [Windows 测试版 #4.1](https://github.com/OneFingerMaker/daozai-control-center/releases/tag/windows-test-4-1)。源码中的“未发布”功能需要后续确认出包后才能下载安装体验。安装包内仍显示基线版本 `v0.6.73`，请结合 Release 标签和 `BUILD-INFO.txt` 区分测试批次。
 
-## 下一测试版：未发布
+## v0.6.74：本次已确认出包，构建中
 
-以下内容已写入当前源码，尚未发布安装包。确认本次出包后，在 `main` 手动运行 Windows 发布工作流并勾选 `confirm_build`。平时工作流停用，推送代码不会启动出包。
+以下功能已验收并合入 `main`，用户已确认本次 `v0.6.74` Windows 测试版出包。使用 `main` 手动触发并设置 `confirm_build=true`，完成后重新停用工作流；构建通过前不提供新包下载。
 
 <!-- release-notes:start -->
 ### 本次更新
