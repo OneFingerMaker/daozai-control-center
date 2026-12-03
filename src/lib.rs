@@ -83,6 +83,7 @@ mod weather_ui;
 mod weather_source_ui;
 mod qweather;
 mod pages;
+mod music_appearance;
 mod control_center;
 mod control_metrics;
 pub mod system_controls;

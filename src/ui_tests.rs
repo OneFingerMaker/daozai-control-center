@@ -8,6 +8,8 @@ mod control_center;
 mod workbench;
 #[path="island_experience_ui_tests.rs"]
 mod island_experience;
+#[path="music_experience_ui_tests.rs"]
+mod music_experience;
 #[path="clipboard_history_ui_tests.rs"]
 mod clipboard_history;
 #[path="messenger/ui_tests.rs"]
@@ -1345,10 +1347,15 @@ fn glass_pill_rim_stays_on_outline_while_collapsing() {
         let mut checked=0;
         for frame in 0..100 {
             h.frame(vec![egui::Event::PointerGone]);
+            // 检查真实岛体，不能把收起时正常被裁剪的正文卡片当作外壳。
+            let shell=h.app.island_rect(Rect::from_min_size(Pos2::ZERO,Vec2::new(WIN_W,WIN_H)),h.app.w.pos,h.app.h.pos);
             let rims=h.shapes.iter().filter_map(|s|match &s.shape {
-                egui::Shape::Rect(r) if r.rect.width()>100.0 && r.rect.height()>=10.0=>Some((s.clone(),r.rect,if r.stroke.is_empty(){r.fill.a() as f32/255.0}else{0.0})),
+                egui::Shape::Rect(r) if r.rect==shell=>Some((s.clone(),r.rect,if r.stroke.is_empty(){r.fill.a() as f32/255.0}else{0.0})),
                 _=>None,
             }).collect::<Vec<_>>();
+            assert_eq!(rims.len(),2,"每帧必须包含岛体底色和边缘，不能因正文卡片或裁剪跳过检查：ppp={ppp}, frame={frame}");
+            assert!(rims.iter().any(|(s,_,_)|matches!(&s.shape,egui::Shape::Rect(r) if r.stroke.is_empty() && r.fill.a()>0)));
+            assert!(rims.iter().any(|(s,_,_)|matches!(&s.shape,egui::Shape::Rect(r) if r.stroke.width==1.0 && r.stroke_kind==egui::StrokeKind::Inside)));
             for (shape,rect,alpha) in rims {
                 checked+=1;
                 raster.buf.fill([0.0;4]);

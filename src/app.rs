@@ -993,6 +993,7 @@ pub struct App {
     media_anchor: (String, f64, f64, bool),
     pub(crate) media: NowPlaying,
     pub(crate) music_artwork: Option<(std::sync::Arc<egui::ColorImage>,egui::TextureHandle)>,
+    pub(crate) music_appearance: crate::music_appearance::Appearance,
 
     forced_open_until:f64,
     pub settings_open:bool,
@@ -1259,6 +1260,7 @@ impl App {
             media_anchor: (String::new(), 0.0, 0.0, false),
             media: NowPlaying::default(),
             music_artwork: None,
+            music_appearance: Default::default(),
             #[cfg(feature="sdk-js")]
             settings_plugin:None,
             forced_open_until:0.0, settings_open:false, settings_window:std::sync::Arc::new(std::sync::Mutex::new(crate::settings_window::State::load())), displays:Vec::new(), browser_at_top:false, browser_minimal_active:false, glass_tint:0.0, fluid:Default::default(), fluid_origin:Pos2::ZERO, fluid_art:None, fluid_title:String::new(), screen:None, horizontal_width:WIN_W, settings_focus_requested:false, settings_tab:0, settings_category:0, messenger_statuses:Default::default(), notification_apps:model::NotificationApps::load(), subpage:None, task_dialog:None,
@@ -3351,7 +3353,8 @@ impl App {
             || self.hud_alpha > 0.003 && self.hud_alpha < 0.997
             || !self.notice_width.settled(1.0);
         let pet_visible=self.pet_a>0.01 && !self.open && !minimal_pill;
-        let ambient=!self.glassy() && self.effective_skin()==model::Skin::Fluid && self.fluid.animating() || self.pomo.running && (self.open && self.page==1 || !self.open && !minimal_pill && self.notice.is_none() && bar::animations_enabled())
+        let music_color_animating=self.open && self.page==MUSIC_PAGE && !self.control_center_open && self.music_appearance.animating();
+        let ambient=music_color_animating || !self.glassy() && self.effective_skin()==model::Skin::Fluid && self.fluid.animating() || self.pomo.running && (self.open && self.page==1 || !self.open && !minimal_pill && self.notice.is_none() && bar::animations_enabled())
             || self.media.playing && (self.open && self.page==0 || !self.open && !minimal_pill && self.notice.is_none() && self.media.is_music())
             || self.notice.as_ref().is_some_and(|notice|notice.meeting.is_some())
             || self.wireless_animating();
@@ -5187,6 +5190,8 @@ impl App {
             self.media=NowPlaying::default();
             self.media_anchor=(String::new(),0.0,0.0,false);
             self.music_artwork=None;
+            self.music_appearance.set_cover(None);
+            self.music_appearance.update(false,env.t,false);
             self.ly=LyricsState::default();
             return;
         }
@@ -5214,9 +5219,15 @@ impl App {
         if let Some(message)=crate::smtc::music_compat::take_update_notice() {self.say(message);self.toast_below=true;}
         if let Some(image)=&self.media.artwork {
             if !self.music_artwork.as_ref().is_some_and(|(old,_)|std::sync::Arc::ptr_eq(old,image)) {
+                self.music_appearance.set_cover(Some(image));
                 self.music_artwork=Some((image.clone(),ctx.load_texture("music-artwork",image.clone(),egui::TextureOptions::LINEAR)));
             }
-        } else {self.music_artwork=None;}
+        } else {
+            self.music_artwork=None;
+            self.music_appearance.set_cover(None);
+        }
+        self.music_appearance.update(self.settings.music_cover_tint,env.t,
+            ctx.style().animation_time>0.0 && bar::animations_enabled() && !env.screen_locked && !env.fullscreen_hidden);
     }
 
     fn poll_lyrics(&mut self) {

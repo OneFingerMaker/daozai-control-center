@@ -318,6 +318,10 @@ impl<'a> Card<'a> {
     /// 悬停 / 按下的平滑过渡量（0..1）。
     pub fn hover_t(&self, r: &Response) -> (f32, f32) {
         let ctx = self.ui.ctx();
+        if ctx.style().animation_time <= 0.0 || !crate::bar_layout::animations_enabled() {
+            return (u8::from(self.live && r.hovered()) as f32,
+                u8::from(self.live && r.is_pointer_button_down_on()) as f32);
+        }
         let h = ctx.animate_bool_with_time(r.id.with("h"), self.live && r.hovered(), 0.14);
         let p = ctx.animate_bool_with_time(r.id.with("p"), self.live && r.is_pointer_button_down_on(), 0.07);
         (h, p)
@@ -334,6 +338,33 @@ impl<'a> Card<'a> {
             crate::material::control(response.id, rect.intersect(self.painter.clip_rect()), radius * self.s, role);
         }
     }
+}
+
+/// 低对比卡片底与内侧细边。`bounds` 使用 Card 局部坐标，tint 的透明度保留换色强度。
+pub fn card_surface(c: &Card, bounds: Rect, radius: f32, tint: Option<Color32>) {
+    let [x, y, w, h] = [bounds.min.x, bounds.min.y, bounds.width(), bounds.height()];
+    c.fill(x, y, w, h, radius, Color32::from_white_alpha(13));
+    let mut rim = Color32::from_white_alpha(20);
+    if let Some(tint) = tint {
+        let [r, g, b, a] = tint.to_srgba_unmultiplied();
+        let strength = a as f32 / 255.0;
+        let tone = mix(Color32::from_gray(210), Color32::from_rgb(r, g, b), 0.65);
+        c.fill(x, y, w, h, radius, alpha(tone, 0.14 * strength));
+        rim = mix(rim, alpha(tone, 0.16), strength);
+    }
+    c.painter.rect_stroke(
+        c.rect(x, y, w, h), radius * c.s,
+        Stroke::new(0.75 * c.s, rim), egui::StrokeKind::Inside,
+    );
+}
+
+/// 沿用已有响应的悬停和按压节奏，不增加点击区域或改变卡片布局。
+pub fn card_surface_interactive(c: &Card, bounds: Rect, radius: f32, tint: Option<Color32>, response: &Response) {
+    card_surface(c, bounds, radius, tint);
+    let (hover, press) = c.hover_t(response);
+    let [x, y, w, h] = [bounds.min.x, bounds.min.y, bounds.width(), bounds.height()];
+    c.fill(x, y, w, h, radius, Color32::from_white_alpha((hover * (9.0 - press * 4.0)) as u8));
+    c.fill(x, y, w, h, radius, Color32::from_black_alpha((press * 4.0) as u8));
 }
 
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {

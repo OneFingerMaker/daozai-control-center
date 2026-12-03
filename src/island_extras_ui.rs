@@ -44,14 +44,8 @@ impl App {
             let response = c
                 .hit(43., y, 333., 49., id)
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
-            c.fill(
-                43.,
-                y,
-                333.,
-                49.,
-                10.,
-                Color32::from_white_alpha(if response.hovered() { 31 } else { 18 }),
-            );
+            crate::paint::card_surface_interactive(c,
+                egui::Rect::from_min_size(egui::pos2(43.,y),egui::vec2(333.,49.)),10.,None,&response);
             c.text(56., y + 20., title, 13., W::Semibold, theme::WHITE, H::Left);
             c.text(56., y + 38., &c.fit(caption, 10., W::Regular, 281.), 10., W::Regular, theme::GRAY, H::Left);
             crate::paint::chevron(
