@@ -2629,6 +2629,10 @@ impl App {
                     1=>{
                         let on=self.settings_feature_header(ui,crate::app::MUSIC_PAGE,crate::tr!("播放控制与同步歌词", "Playback controls and synced lyrics"),|_,_|{});
                         ui.add_enabled_ui(on,|ui|{
+                            settings_label(ui,crate::tr!("播放界面", "Playback appearance"));
+                            settings_card(ui,|ui|{
+                                setting_row(ui,crate::tr!("专辑封面取色", "Album cover colors"),crate::tr!("从系统封面提取柔和卡片底色；无封面时使用中性色，不改变主题与歌词样式", "Tint music cards from system artwork. Missing covers stay neutral; your theme and lyric styling are preserved."),&mut self.settings.music_cover_tint);
+                            });
                             settings_label(ui,crate::tr!("歌词", "Lyrics"));
                             settings_card(ui,|ui|{
                                 setting_row(ui,crate::tr!("岛上歌词", "Lyrics on the Island"),crate::tr!("播放时收起的岛显示当前句，其他常驻图标暂时隐藏；无同步歌词时显示封面和歌名", "Show the current lyric while collapsed, or show artwork and the track title when synced lyrics are unavailable."),&mut self.settings.island_lyrics);

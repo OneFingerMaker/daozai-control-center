@@ -3,7 +3,7 @@ use crate::{
     app::{App, Cmd},
     control_center::button,
     notification_center::{self, Entry},
-    paint::{Card, H},
+    paint::{self, Card, H},
     theme::{self, W},
 };
 use eframe::egui::{self, Color32, Id, RichText, ScrollArea, UiBuilder};
@@ -89,8 +89,9 @@ impl App {
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(format!("{}\n{}\n{}", entry.alert.display_title(), notification_center::source_label(&entry.alert),
                 crate::tr!("打开通知详情", "Open notification details")));
-        c.fill(43.0, y, 333.0, 56.0, 9.0,
-            Color32::from_white_alpha(if response.hovered() { 30 } else { 16 }));
+        paint::card_surface_interactive(c,
+            egui::Rect::from_min_size(egui::pos2(43.0, y), egui::vec2(333.0, 56.0)),
+            9.0, None, &response);
         if !entry.read {
             c.painter.circle_filled(c.pos(50.0, y + 15.0), 2.0 * c.s, theme::CYAN);
         }
@@ -123,7 +124,9 @@ impl App {
         c.text(43.0, 110.0, &c.fit(title, 13.0, W::Semibold, 333.0), 13.0, W::Semibold, theme::WHITE, H::Left);
         c.hit(43.0, 94.0, 333.0, 21.0, ("notification-detail-title", id)).on_hover_text(title);
         let rect = c.rect(43.0, 120.0, 333.0, 126.0);
-        c.fill(43.0, 120.0, 333.0, 126.0, 8.0, Color32::from_white_alpha(12));
+        paint::card_surface(c,
+            egui::Rect::from_min_size(egui::pos2(43.0, 120.0), egui::vec2(333.0, 126.0)),
+            8.0, None);
         let mut ui = egui::Ui::new(
             c.ui.ctx().clone(),
             Id::new(("notification-detail-ui", id, c.live)),

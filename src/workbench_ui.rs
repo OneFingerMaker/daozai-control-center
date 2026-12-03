@@ -8,32 +8,16 @@ use crate::{
     system_controls::View,
     theme::{self, W},
 };
-use eframe::egui::{self, Color32};
+use eframe::egui;
 
 fn surface(c: &Card, bounds: [f32; 4], id: &str, primary: bool) -> egui::Response {
     let [x, y, width, height] = bounds;
     let response = c
         .hit(x, y, width, height, id)
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let (hover, press) = c.hover_t(&response);
     let radius = if primary { 12.0 } else { 9.0 };
-    let fill = if primary {
-        paint::alpha(theme::CYAN, 0.09 + hover * 0.05 - press * 0.025)
-    } else {
-        Color32::from_white_alpha((17.0 + hover * 15.0 - press * 6.0) as u8)
-    };
-    c.fill(x, y, width, height, radius, fill);
-    if primary {
-        c.stroke(
-            x,
-            y,
-            width,
-            height,
-            radius,
-            1.0,
-            paint::alpha(theme::CYAN, 0.28 + hover * 0.18),
-        );
-    }
+    let bounds = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(width, height));
+    paint::card_surface_interactive(c, bounds, radius, primary.then_some(theme::CYAN), &response);
     response
 }
 
