@@ -7,7 +7,7 @@ fn receive(h: &mut H, id: &str, body: &str) {
 }
 
 fn external(id: &str, body: &str) -> Alert {
-    Alert {
+    Alert {notice_id:0,
         source: AlertSource::External(id.into()), title: "Example App".into(), body: body.into(),
         page: usize::MAX, at: 0.0, duration: 4.5, bluetooth: None, meeting: None, unread: None,
     }
@@ -237,6 +237,19 @@ fn notification_privacy_real_settings_clicks_keep_reception_independent_and_reda
         let _ = settings.frame(&mut h);
         let frame = settings.frame(&mut h);
         let use_global = if english { "Use Global" } else { "跟随全局" };
+        // Reach the app rows using the actual scrollbar, retaining the 600px width.
+        let start=Pos2::new(577.0,900.0);let end=Pos2::new(577.0,1082.0);
+        for event in [
+            egui::Event::PointerMoved(start),
+            egui::Event::PointerButton{pos:start,button:egui::PointerButton::Primary,pressed:true,modifiers:Default::default()},
+            egui::Event::PointerMoved(end),
+            egui::Event::PointerButton{pos:end,button:egui::PointerButton::Primary,pressed:false,modifiers:Default::default()},
+        ] {
+            *settings.events.lock().unwrap()=vec![event];
+            let _=settings.frame(&mut h);
+        }
+        for _ in 0..4 {let _=settings.frame(&mut h);}
+        let frame=settings.frame(&mut h);
         let frame = settings.click(&mut h, text_in_row(&frame, "Private App", use_global));
         assert!(h.app.notification_apps.hide_preview("private.app"));
         assert!(!h.app.notification_apps.items[0].2, "点击隐私不能开启接收");

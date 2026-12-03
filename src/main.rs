@@ -1330,7 +1330,16 @@ impl eframe::App for Shell {
                     }
                 },
                 Cmd::Copy(text)=>{ctx.copy_text(text);self.app.say(daozai::tr!("已复制", "Copied"));},
+                Cmd::CopyNotificationCode(id)=>{
+                    let now=self.t0.elapsed().as_secs_f64();
+                    let result=match self.app.notification_code_for_copy(id,now) {
+                        Some(code)=>daozai::clipboard::copy_sensitive(&code),
+                        None=>Err(String::new()),
+                    };
+                    self.app.notification_code_copy_finished(id,result);
+                },
                 Cmd::Notify(title,body,sound)=>{
+                    if self.app.notification_dnd() {continue;}
                     #[cfg(windows)] {
                         if sound==app::NotificationSound::Health {daozai::tray::play_health_sound();}
                         if let Some(tray)=&self.tray {

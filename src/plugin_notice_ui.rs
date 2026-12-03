@@ -53,7 +53,7 @@ impl NoticeUi {
         }
     }
 
-    fn find(&self, source: &str, id: &str) -> Option<&Completion> {
+    pub(crate) fn find(&self, source: &str, id: &str) -> Option<&Completion> {
         self.unread.iter().chain(&self.status).chain(self.detail.iter()).find(|notice| {
             notice.source == source && notice.id == id
         })
@@ -103,7 +103,7 @@ impl App {
                 if !self.settings.notification_preview {
                     hide_content(&mut completion);
                 }
-                let alert = Alert {
+                let alert = Alert {notice_id:0,
                     title: completion.name.clone(),
                     source: AlertSource::Plugin { source: completion.source.clone(), id: completion.id.clone() },
                     body: String::new(),
@@ -140,7 +140,7 @@ impl App {
                         card.as_ref().is_some_and(|next| old.source == next.source && old.id == next.id)
                     });
                 self.plugin_notice_ui.change_status(&source, card);
-                if offered && self.plugin_notice_ui.detail.is_none() {
+                if offered && !self.notification_dnd() && self.plugin_notice_ui.detail.is_none() {
                     self.reveal_unread();
                 }
             }
@@ -233,7 +233,7 @@ impl App {
         }
     }
 
-    fn open_plugin_notice(&mut self, source: &str, id: &str, cmds: &mut Vec<Cmd>) {
+    pub(crate) fn open_plugin_notice(&mut self, source: &str, id: &str, cmds: &mut Vec<Cmd>) {
         if self.plugin_notice_ui.opening.iter().any(|(s, i)| s == source && i == id) {
             return;
         }
